@@ -58,13 +58,14 @@ Dir.mktmpdir("macos-policy") do |dir|
     end
   end
   job = { "runs-on" => ["self-hosted", "macos"] }
+  # A legacy allowlist cannot authorize any public self-hosted job.
   exceptions = { "fixture.yml" => { "test" => "Requires a Mini-only non-extractable signing key" } }
   [
-    ["release", true],
-    ["workflow_dispatch", true],
-    [{ "push" => { "tags" => ["v*"] } }, true],
-    [{ "push" => { "branches" => ["main"] } }, true],
-    [{ "push" => { "branches" => ["main"], "tags" => ["v*"] } }, true],
+    ["release", false],
+    ["workflow_dispatch", false],
+    [{ "push" => { "tags" => ["v*"] } }, false],
+    [{ "push" => { "branches" => ["main"] } }, false],
+    [{ "push" => { "branches" => ["main"], "tags" => ["v*"] } }, false],
     ["push", false],
     [{ "push" => { "branches" => ["feature/*"] } }, false],
     ["pull_request", false],
@@ -74,7 +75,7 @@ Dir.mktmpdir("macos-policy") do |dir|
     ["schedule", false]
   ].each { |events, expected| check.call("public", job, expected, events, exceptions) }
   check.call("public", job, false, "release", { "fixture.yml" => { "test" => " " } })
-  check.call("public", { "runs-on" => "macos-15" }, false, "release", exceptions)
+  check.call("public", { "runs-on" => "macos-15" }, true, "release", exceptions)
   check.call("public", job, false, "release", { "fixture.yml" => { "other" => "wrong job" } })
 end
 puts "#{check_count} macOS runner policy cases passed"
