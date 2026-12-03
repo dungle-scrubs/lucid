@@ -9,6 +9,26 @@ cases = [
   ["public", "macos-15", true],
   ["public", "macos-26", true],
   ["public", ["self-hosted", "macos"], false],
+  ["public", ["Self-Hosted", "macos"], false],
+  ["public", ["macos"], false],
+  ["public", ["macos", "arm64"], false],
+  ["public", ["MaCoS", "ArM64"], false],
+  ["public", ["SeLf-HoStEd", "MaCoS-15"], false],
+  ["public", ["MACOS-15"], true],
+  ["public", ["arm64"], false],
+  ["public", ["x64"], false],
+  ["public", ["linux"], false],
+  ["public", ["windows"], false],
+  ["public", [], false],
+  ["public", ["custom-runner"], false],
+  ["public", "windows-latest", true],
+  ["public", "windows-2025-vs2026", true],
+  ["public", "ubuntu-slim", true],
+  ["public", "ubuntu-24.04-arm", true],
+  ["public", "xcode-27", true],
+  ["private", ["Self-Hosted", "macOS"], true],
+  ["private", ["macOS", "ARM64"], false],
+  ["private", "XcOdE-27", false],
   ["public", ["self-hosted", "linux"], false],
   ["public", { "labels" => ["self-hosted", "macos"] }, false],
   ["private", "macos-15", false],
@@ -20,6 +40,7 @@ cases = [
   ["public", "${{ inputs.runner }}", false]
 ]
 
+check_count = 0
 Dir.mktmpdir("macos-policy") do |dir|
   FileUtils.mkdir_p("#{dir}/.github/workflows")
   check = lambda do |visibility, job, expected, events = "pull_request", exceptions = {}|
@@ -27,6 +48,7 @@ Dir.mktmpdir("macos-policy") do |dir|
     File.write("#{dir}/.github/macos-runner-exceptions.yml", exceptions.to_yaml)
     output, status = Open3.capture2e({ "REPOSITORY_VISIBILITY" => visibility }, "ruby", script, chdir: dir)
     abort "Unexpected result for #{visibility} #{job.inspect}: #{output}" unless status.success? == expected
+    check_count += 1
   end
   cases.each { |visibility, runner, expected| check.call(visibility, { "runs-on" => runner }, expected) }
   ["public", "private"].each do |visibility|
@@ -55,4 +77,4 @@ Dir.mktmpdir("macos-policy") do |dir|
   check.call("public", { "runs-on" => "macos-15" }, false, "release", exceptions)
   check.call("public", job, false, "release", { "fixture.yml" => { "other" => "wrong job" } })
 end
-puts "31 macOS runner policy cases passed"
+puts "#{check_count} macOS runner policy cases passed"
