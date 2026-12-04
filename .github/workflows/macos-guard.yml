@@ -1,22 +1,21 @@
 name: macOS guard
 
-# GitHub-hosted macOS runners bill at 10x the Linux rate. macOS work in this
-# repo runs locally on mini (self-hosted runner) instead. This check fails if
-# a hosted macOS runner (macos-latest, macos-14, ...) is reintroduced.
-
 on:
   pull_request:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
-  no-macos-runners:
+  runner-policy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fail on GitHub-hosted macOS runners
+      - name: Check macOS runner policy
+        env:
+          REPOSITORY_VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
-          if grep -rInE '(runs-on|runner):.*macos-(latest|[0-9]+)' .github/workflows; then
-            echo "::error::GitHub-hosted macOS runner found. Run macOS work locally on mini (self-hosted)."
-            exit 1
-          fi
+          ruby scripts/test-macos-runners.rb
+          ruby scripts/check-macos-runners.rb

@@ -7,9 +7,8 @@ name: Publish to npm
 #     .release-please-manifest.json belong to the bot. Merging that PR tags
 #     the merge commit, creates the GitHub release and dispatches this
 #     workflow with the tag.
-#  2. `check` runs the full gate on the tagged commit on the self-hosted
-#     runner on mini ([self-hosted, macos]), the platform Lucid's suite is
-#     written for. No GitHub-hosted macOS runner (see macos-guard.yml).
+#  2. `check` runs the full gate on the tagged commit on the hosted
+#     macos-15 image, the same image used by pull request CI.
 #  3. `publish` runs only after `check` passes. npm trusted publishing (OIDC,
 #     no stored token) works only on GitHub-hosted runners, so it rebuilds
 #     the package from the same tag on ubuntu-latest and publishes it.
@@ -33,7 +32,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: [self-hosted, macos]
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
