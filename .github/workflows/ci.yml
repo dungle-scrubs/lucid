@@ -73,17 +73,45 @@ jobs:
       - id: release
         uses: googleapis/release-please-action@v5
 
-      # GITHUB_TOKEN-created pull requests do not start ordinary CI without
-      # approval. workflow_dispatch is the supported recursive-run exception,
-      # so the generated release branch receives the same required check.
-      - name: Check the release pull request
+      # Release Please opens its pull request with GITHUB_TOKEN, so that pull
+      # request's workflow runs wait for a maintainer's approval and the
+      # required runner-policy check never reports. Only the pull_request run
+      # counts toward the required check, so approve the release branch's own
+      # runs rather than dispatching new ones.
+      - name: Approve the release pull request's checks
         if: steps.release.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_BRANCH: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
         run: |
-          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"
-          gh workflow run macos-guard.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          # Retry once, so one transient API error does not fail the job.
+          get() { gh api "$@" || { sleep 5; gh api "$@"; }; }
+          # GitHub has taken over seven minutes to create the pull_request
+          # runs after a release branch push, so wait up to 20 minutes.
+          deadline=$((SECONDS + 1200))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            # Re-read the head each pass: the release branch can move.
+            sha=$(get "$repo/branches/$RELEASE_BRANCH" --jq .commit.sha)
+            pending=$(get "$repo/actions/runs?head_sha=$sha&event=pull_request&status=action_required" \
+              --jq '.workflow_runs[].id')
+            for id in $pending; do
+              if gh api -X POST "$repo/actions/runs/$id/approve" --silent; then
+                echo "Approved run $id"
+              else
+                echo "::warning::Could not approve run $id"
+              fi
+            done
+            started=$(get "$repo/actions/runs?head_sha=$sha&event=pull_request" \
+              --jq '[.workflow_runs[] | select(.path == ".github/workflows/macos-guard.yml" and (.conclusion == null or .conclusion == "success" or .conclusion == "failure"))] | length')
+            if [ -z "$pending" ] && [ "$started" -gt 0 ]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::No runner-policy run started for $RELEASE_BRANCH within 20 minutes."
+          exit 1
 
       # Release Please publishes with GITHUB_TOKEN, so the resulting release
       # event cannot start another workflow. workflow_dispatch is the supported
