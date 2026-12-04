@@ -86,10 +86,15 @@ jobs:
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
-          sha=$(gh api "$repo/branches/$RELEASE_BRANCH" --jq .commit.sha)
-          # GitHub creates the pull_request runs shortly after the push.
-          for _ in $(seq 1 30); do
-            pending=$(gh api "$repo/actions/runs?head_sha=$sha&event=pull_request&status=action_required" \
+          # Retry once, so one transient API error does not fail the job.
+          get() { gh api "$@" || { sleep 5; gh api "$@"; }; }
+          # GitHub has taken over seven minutes to create the pull_request
+          # runs after a release branch push, so wait up to 20 minutes.
+          deadline=$((SECONDS + 1200))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            # Re-read the head each pass: the release branch can move.
+            sha=$(get "$repo/branches/$RELEASE_BRANCH" --jq .commit.sha)
+            pending=$(get "$repo/actions/runs?head_sha=$sha&event=pull_request&status=action_required" \
               --jq '.workflow_runs[].id')
             for id in $pending; do
               if gh api -X POST "$repo/actions/runs/$id/approve" --silent; then
@@ -98,14 +103,14 @@ jobs:
                 echo "::warning::Could not approve run $id"
               fi
             done
-            started=$(gh api "$repo/actions/runs?head_sha=$sha&event=pull_request" \
-              --jq '[.workflow_runs[] | select(.path == ".github/workflows/macos-guard.yml" and .conclusion != "action_required")] | length')
+            started=$(get "$repo/actions/runs?head_sha=$sha&event=pull_request" \
+              --jq '[.workflow_runs[] | select(.path == ".github/workflows/macos-guard.yml" and (.conclusion == null or .conclusion == "success" or .conclusion == "failure"))] | length')
             if [ -z "$pending" ] && [ "$started" -gt 0 ]; then
               exit 0
             fi
             sleep 10
           done
-          echo "::error::The runner-policy run for $sha never started."
+          echo "::error::No runner-policy run started for $RELEASE_BRANCH within 20 minutes."
           exit 1
 
       # Release Please publishes with GITHUB_TOKEN, so the resulting release
