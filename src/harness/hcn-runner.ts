@@ -17,6 +17,7 @@ import {
   diagnosticMessage,
   failureDiagnostic,
   launchFailure,
+  refusalCode,
   refusalDetail,
   safeFact,
   selectionProblem,
@@ -93,8 +94,8 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
     const diagnostic = selectionProblem(
       choice,
       deps.installation,
-      "selection-unsupported",
-      refusalDetail("issue" in failure ? failure.issue : null),
+      refusalCode(failure),
+      refusalDetail(failure),
       origin,
     );
     const safe = { ...failure, message: diagnosticMessage(diagnostic), compatibility: diagnostic };
@@ -205,6 +206,7 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
           "inspect",
           harness,
           choice.runtime ? "--runtime" : "--argv",
+          "--json",
           "--prompt",
           "Validate settings",
           ...flag("--model", choice.model),
@@ -228,8 +230,8 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
         const diagnostic = selectionProblem(
           { harness, model: choice.model },
           deps.installation,
-          refusal ? "selection-unsupported" : "inspection-unavailable",
-          refusal ? refusalDetail("issue" in refusal ? refusal.issue : null) : undefined,
+          refusal ? refusalCode(refusal) : "inspection-unavailable",
+          refusal ? refusalDetail(refusal) : undefined,
           choice.diagnosticOrigin,
         );
         throw new HarnessRefusal(
@@ -316,6 +318,30 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
       throw new HarnessRefusal(issue, diagnosticMessage(diagnostic), undefined, diagnostic);
     }
   };
+  /** HCN's `--json` refusal on an inspection's stdout, as a diagnostic that
+   * names the issue (and a configuration key, never its value). */
+  const structuredRefusal = (
+    out: readonly string[],
+    launch: LaunchContext | undefined,
+  ): HarnessRefusal | undefined => {
+    const refusal = out
+      .map(decodeHarnessLine)
+      .find((event) => event?.kind === EventKind.failure && event.class === "rejected");
+    if (!refusal) return undefined;
+    const diagnostic = selectionProblem(
+      launch?.choice ?? { harness: "selected harness" },
+      deps.installation,
+      refusalCode(refusal),
+      refusalDetail(refusal),
+      launch?.origin ?? "selection-check",
+    );
+    return new HarnessRefusal(
+      safeFact("issue" in refusal ? refusal.issue : null) ?? "rejected",
+      diagnosticMessage(diagnostic),
+      undefined,
+      diagnostic,
+    );
+  };
   const factCache = new Map<HarnessName, HarnessFacts>();
   const readFacts = async (
     harness: HarnessName,
@@ -328,8 +354,13 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
       signal,
       launch,
     );
-    // Raw stderr is never a detail; the caller explains the failure.
-    if (code !== 0) throw new HarnessRefusal("inspect-failed", `hcn inspect exited ${code}`);
+    // Raw stderr is never a detail: a structured refusal explains itself,
+    // anything else gets the caller's generic explanation.
+    if (code !== 0)
+      throw (
+        structuredRefusal(out, launch) ??
+        new HarnessRefusal("inspect-failed", `hcn inspect exited ${code}`)
+      );
     const parsed = JSON.parse(out.join("\n")) as Record<string, unknown>;
     const vocabulary = vocabularyOf(parsed);
     const contextManagement = nativeContextManagement(parsed.nativeContextManagement);
@@ -359,6 +390,7 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
         "inspect",
         harness,
         "--capabilities",
+        "--json",
         "--mode",
         mode,
         ...flag("--model", model === "" ? undefined : model),
@@ -367,7 +399,11 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
       undefined,
       { origin: "selection-check", choice: { harness, model } },
     );
-    if (code !== 0) throw new HarnessRefusal("capabilities-failed", `hcn exited ${code}`);
+    if (code !== 0)
+      throw (
+        structuredRefusal(out, { origin: "selection-check", choice: { harness, model } }) ??
+        new HarnessRefusal("capabilities-failed", `hcn exited ${code}`)
+      );
     return JSON.parse(out.join("\n")) as CapabilityResult;
   };
 
@@ -621,8 +657,8 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
               ? selectionProblem(
                   opts,
                   deps.installation,
-                  "selection-unsupported",
-                  refusalDetail(f.issue),
+                  refusalCode(f),
+                  refusalDetail(f),
                   "session-handshake",
                 )
               : undefined;
