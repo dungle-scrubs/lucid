@@ -1,5 +1,8 @@
 # Active RFCs
 
+RFC 36 drafts [HCN interpreter resolution and visible registration failures](36_hcn-interpreter-and-visible-registration-failures.rfc.md).
+It is accepted for implementation (v3, after two review passes): Lucid chooses the Node interpreter for a package-local HCN, and a failed native registration names its cause in the publish refusal.
+
 RFC 32 drafts [any-session handoff to Lucid](32_any-session-handoff-to-lucid.rfc.md).
 It is a draft: any plain session supplies artifact plus continuation text, one local command creates the record and attaches, and the source holds through a 30-minute review window.
 
@@ -70,7 +73,7 @@ settings`). Its proposal and v1 review, and its earlier draft numbered 27,
 are preserved in commit `8b2df59`; current contracts live in
 [drivers](../drivers.md) for the store source and served choices.
 
-The highest allocated RFC number is **35**. The next RFC is **36**.
+The highest allocated RFC number is **36**. The next RFC is **37**.
 RFC 24 was allocated to Claude startup compatibility; RFC 25 is allocated to
 automatic recovery in concurrent work. Their numbers remain reserved.
 Never reset numbering because completed files have been removed. Before
