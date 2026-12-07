@@ -167,7 +167,11 @@ instead of falling through; nothing found fails with
 `hcn-interpreter-missing`. `node_path` is read on its own, so a mistake
 elsewhere in the file never stops HCN. `LUCID_HCN` and a PATH `hcn` are run
 directly and ignore both settings. Lucid checks no Node version; HCN owns
-its engine floor.
+its engine floor. `lucid connection setup` reports which Node its hooks will
+use (`interpreter` in `--json`) and, when that Node came only from the
+current shell's PATH, was not found, or lives in a versioned install folder
+an upgrade removes, prints the exact `node_path` line to add. Setup never
+writes the configuration file.
 
 `GET /api/defaults` returns selected defaults, inspection choices, configuration
 errors, and whether a root change needs restart. `POST /api/conversations`

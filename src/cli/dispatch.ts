@@ -56,6 +56,9 @@ import { watchConversation } from "./watch.js";
 
 /** Injected seams — defaulted in production, faked in tests. */
 export interface DispatchDeps {
+  /** Stands in for the environment, configuration and PATH that setup's
+   * Node report reads; tests pass a fixed lookup. */
+  readonly interpreterLookup?: import("../harness/node-deps.js").HcnBinLookup;
   readonly reconnectDeps?: import("./reconnect.js").ReconnectDeps;
   readonly nativeAuthority?: import("../store/native-registration.js").RegistrationAuthority;
   /** Record root override — defaults to `process.env.LUCID_ROOT`. One read, not three. */
@@ -189,12 +192,17 @@ export const dispatch = async (
   }
   if (mapped.kind === "connection-setup") {
     const records = (deps.conversationsFactory ?? conversations)(deps.rootDir);
-    const result =
+    const installed =
       mapped.interface === "claude-cli"
         ? (await import("./claude-setup.js")).setupClaudeHooks(records.rootDir, mapped.hooksFile)
         : mapped.interface === "pi-cli"
           ? (await import("./pi-setup.js")).setupPiExtension(records.rootDir, mapped.hooksFile)
           : (await import("./codex-setup.js")).setupCodexHooks(records.rootDir, mapped.hooksFile);
+    const result = (await import("./setup-interpreter.js")).withInterpreter(
+      installed,
+      mapped.interface,
+      deps.interpreterLookup,
+    );
     (deps.onOutput ?? console.log)(mapped.json ? JSON.stringify(result) : result.message);
     return { kind: "connection-setup", verdict: result.status };
   }
