@@ -1,4 +1,4 @@
-{"kind":"identity","sessionId":"bd3d1958-1ec7-4347-92ca-abdb437c5209","authority":"harness-minted","capabilities":{"vision":true,"images":true,"streaming":"token","session":true,"source":"curated","confidence":"medium","escalation":{"supported":true,"source":"runtime-verified","confidence":"high","observedOn":{"harness":"claude","model":"sonnet","version":"2.1.336","date":"2026-12-04"}},"compactionReporting":{"source":"stream","states":["started","compacted","failed"],"tokens":true},"namedAgents":true,"sessionControls":{"deliveryModes":["queue","steer"],"interrupt":{"supported":true,"toolCancellation":"best-effort"},"approvals":{"supported":true},"stopBackground":{"supported":true}}}}
+{"kind":"identity","sessionId":"0d558c0f-03fd-4a81-b0d6-701c78c2b695","authority":"harness-minted","capabilities":{"vision":true,"images":true,"streaming":"token","session":true,"source":"curated","confidence":"medium","escalation":{"supported":true,"source":"runtime-verified","confidence":"high","observedOn":{"harness":"claude","model":"sonnet","version":"2.1.336","date":"2026-12-04"}},"compactionReporting":{"source":"stream","states":["started","compacted","failed"],"tokens":true},"namedAgents":true,"sessionControls":{"deliveryModes":["queue","steer"],"interrupt":{"supported":true,"toolCancellation":"best-effort"},"approvals":{"supported":true},"stopBackground":{"supported":true}}}}
 {"kind":"progress","label":"hook_started"}
 {"kind":"progress","label":"hook_started"}
 {"kind":"progress","label":"hook_started"}
@@ -14,7 +14,7 @@
 {"kind":"progress","label":"status"}
 {"kind":"token","text":"ok"}
 {"kind":"message","role":"assistant","text":"ok"}
-{"kind":"usage","scope":"turn","inputTokens":2,"outputTokens":4,"cacheReadTokens":4073,"cacheWriteTokens":21070,"inputIncludesCache":false,"model":"claude-sonnet-5-5","models":["claude-sonnet-5-5"]}
-{"kind":"usage","scope":"session","costUsd":0.0847313}
-{"kind":"usage","scope":"session","inputTokens":2,"outputTokens":4,"cacheReadTokens":4073,"cacheWriteTokens":21070,"costUsd":0.0847313,"inputIncludesCache":false,"model":"claude-sonnet-5-5"}
+{"kind":"usage","scope":"turn","inputTokens":2,"outputTokens":4,"cacheReadTokens":4073,"cacheWriteTokens":20815,"inputIncludesCache":false,"model":"claude-sonnet-5-5","models":["claude-sonnet-5-5"]}
+{"kind":"usage","scope":"session","costUsd":0.0837113}
+{"kind":"usage","scope":"session","inputTokens":2,"outputTokens":4,"cacheReadTokens":4073,"cacheWriteTokens":20815,"costUsd":0.0837113,"inputIncludesCache":false,"model":"claude-sonnet-5-5"}
 {"kind":"done","exitCode":0,"cause":"clean","escalation":{"mode":"ask","detection":"none"}}

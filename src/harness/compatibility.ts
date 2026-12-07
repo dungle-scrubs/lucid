@@ -170,7 +170,48 @@ export function failureDiagnostic(error: unknown): CompatibilityDiagnostic | und
   return error instanceof CompatibilityError ? error.diagnostic : undefined;
 }
 
-export function refusalDetail(issue: unknown): string {
+/** The diagnostic code for an HCN refusal: its own broken configuration is
+ * not a property of the selection the person made. */
+export function refusalCode(failure: unknown): "inspection-unavailable" | "selection-unsupported" {
+  return refusalField(failure, "issue") === "config-invalid"
+    ? "inspection-unavailable"
+    : "selection-unsupported";
+}
+
+function refusalField(failure: unknown, field: string): unknown {
+  return typeof failure === "object" && failure !== null && field in failure
+    ? (failure as Record<string, unknown>)[field]
+    : undefined;
+}
+
+/** A plain explanation of an HCN refusal, from its issue code and the fields
+ * Lucid maps. A configuration key is named; a configuration value never is,
+ * and HCN's free-text message is never used. */
+export function refusalDetail(failure: unknown): string {
+  const issue = refusalField(failure, "issue");
+  if (issue === "config-invalid") {
+    const rawKey = refusalField(failure, "configKey");
+    const key =
+      typeof rawKey === "string" && /^[A-Za-z0-9_.@<>-]{1,128}$/.test(rawKey) ? rawKey : null;
+    const scope = refusalField(failure, "configScope");
+    const file =
+      scope === "user"
+        ? "HCN's user configuration file (config.json in HCN's configuration folder)"
+        : scope === "project"
+          ? "the project's .hcn/config.json"
+          : "HCN's configuration";
+    if (key === null)
+      return typeof rawKey === "string"
+        ? `HCN refused its own configuration: a setting in ${file} is invalid; fix or remove it (config-invalid)`
+        : scope === "user" || scope === "project"
+          ? `HCN could not read ${file}; fix or remove that file (config-invalid)`
+          : "HCN could not read its configuration; fix or remove HCN's configuration file (config-invalid)";
+    return `HCN refused its own configuration: the setting "${key}" in ${file} is invalid; fix or remove that setting (config-invalid)`;
+  }
+  return refusalIssueDetail(issue);
+}
+
+function refusalIssueDetail(issue: unknown): string {
   return issue === "no-session-mode"
     ? "HCN reports no persistent headless session mode for this harness (no-session-mode)"
     : `HCN refused this selection (${safeFact(issue) ?? "unspecified reason"})`;

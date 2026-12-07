@@ -469,6 +469,7 @@ describe("inspection, which never spawns a harness", () => {
       "inspect",
       "claude",
       "--capabilities",
+      "--json",
       "--mode",
       "headless-turn",
     ]);
@@ -945,6 +946,7 @@ test("settings inspection validates argv, propagates refusal, and reuses descrip
     "inspect",
     "claude",
     "--argv",
+    "--json",
     "--prompt",
     "Validate settings",
     "--model",
@@ -995,6 +997,7 @@ test.each(["supported", "unknown"] as const)(
       "inspect",
       "claude",
       "--runtime",
+      "--json",
       "--prompt",
       "Validate settings",
       "--model",

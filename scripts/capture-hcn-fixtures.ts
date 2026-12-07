@@ -86,7 +86,7 @@ mkdirSync(OUT, { recursive: true });
 // muse is the harness hcn still declares no persistent session mode for;
 // codex gained one in hcn 0.9, so a recording from it is no longer a refusal.
 await captureRun("session-refusal-no-session-mode", ["session", "muse", "--json"]);
-await captureRun("inspect-capabilities-claude", ["inspect", "claude", "--capabilities"]);
+await captureRun("inspect-capabilities-claude", ["inspect", "claude", "--capabilities", "--json"]);
 
 if (!available(harness)) {
   console.log(`${harness} is not installed; skipped the live captures`);
