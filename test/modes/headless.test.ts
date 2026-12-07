@@ -1036,6 +1036,78 @@ describe("headless modes (M5.2)", () => {
     // Nothing was sent anywhere: no attachment, no delivery.
     expect(r.records.filter((rec) => "inputId" in rec && rec.inputId === "in-3").length).toBe(1); // the enqueue record only - no disposition ever followed
   });
+
+  test("session mode: a turn Claude started on its own consumes no queued input - only the turn carrying the send's id applies it", async () => {
+    // hcn 0.9.19 can emit a turn line with no id when Claude starts a turn
+    // by itself (reporting a finished background job, say). hcn tags every
+    // turn a send opens with that send's id, so an untagged turn is
+    // nobody's answer: the queued input must stay queued until the turn
+    // that carries its id.
+    const r = rig({
+      prepareTurn: async ({ text, native }) => ({ kind: "ready", prompt: text, native }),
+    });
+    try {
+      r.host.enqueueInput({ id: "in-1", text: "queued work", mode: "queue" });
+      await flush();
+      expect(r.spawner.calls).toHaveLength(1);
+
+      // Claude starts a turn on its own while in-1's send is in flight.
+      r.proc.emit({ kind: "turn", turnId: "solo-1" });
+      r.proc.emit(assistant("background job finished"));
+      r.proc.emit(doneClean);
+      await flush();
+      await flush();
+      // The unsolicited turn is carried, not dropped.
+      expect(
+        r.host.transcript().events.some((row) => row.event.text === "background job finished"),
+      ).toBe(true);
+      // The queued input is still queued: no expected entry was spent on
+      // the turn that is not its answer.
+      expect(r.host.transcript().inputs.find((input) => input.id === "in-1")?.status).toBe(
+        "queued",
+      );
+
+      // hcn answers the send and opens the turn carrying in-1's id.
+      r.accept("in-1", "turn-2");
+      await flush();
+      r.proc.emit(assistant("the real answer"));
+      r.proc.emit(doneClean);
+      await flush();
+      await flush();
+      expect(r.host.state().appliedInputs).toMatchObject({ "in-1": true });
+      expect(r.host.transcript().events.some((row) => row.event.text === "the real answer")).toBe(
+        true,
+      );
+    } finally {
+      r.source.close();
+      r.host.close();
+      r.proc.exit(0);
+    }
+  });
+
+  test("session mode: a turn that carries its send's id applies that input", async () => {
+    const r = rig({
+      prepareTurn: async ({ text, native }) => ({ kind: "ready", prompt: text, native }),
+    });
+    try {
+      r.host.enqueueInput({ id: "in-1", text: "queued work", mode: "queue" });
+      await flush();
+      r.accept("in-1", "turn-1");
+      await flush();
+      r.proc.emit(assistant("the real answer"));
+      r.proc.emit(doneClean);
+      await flush();
+      await flush();
+      expect(r.host.state().appliedInputs).toMatchObject({ "in-1": true });
+      expect(r.host.transcript().events.some((row) => row.event.text === "the real answer")).toBe(
+        true,
+      );
+    } finally {
+      r.source.close();
+      r.host.close();
+      r.proc.exit(0);
+    }
+  });
 });
 
 describe("a session hcn refuses is recorded, not silent", () => {

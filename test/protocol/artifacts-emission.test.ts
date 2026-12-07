@@ -165,6 +165,38 @@ describe.each(["fake", "durable"] as const)(
       r.host.close();
     });
 
+    test("a subagent's message is never parsed for artifact fences", async () => {
+      // hcn 0.9.19 tags a subagent's own message with parentCallId. It is
+      // output of the Agent call that made it, not the main loop's reply,
+      // so a fence in it never speaks for the conversation's author and no
+      // version is stored from it.
+      const r = rig({ mode: "session" });
+      r.host.enqueueInput({ id: "in-1", text: "go", mode: "queue" });
+      await flush();
+      r.accept("in-1", "turn-1");
+      await flush();
+      r.proc.emit({
+        kind: "message",
+        role: "assistant",
+        text: artifactFence("doc-1", null, "text/html", "<p>subagent text</p>"),
+        parentCallId: "agent-1",
+      });
+      r.proc.emit(doneClean);
+      await flush();
+      await flush();
+      expect(r.artifactHost.readArtifact("doc-1", 1)).toBeNull();
+      // The message itself is still carried: skipped for artifacts, not
+      // dropped from the turn.
+      expect(
+        r.host
+          .transcript()
+          .events.some((row) =>
+            typeof row.event.text === "string" ? row.event.text.includes("lucid-artifact") : false,
+          ),
+      ).toBe(true);
+      r.host.close();
+    });
+
     test("revising with correct replaces lands as v2; lucid assigns version", async () => {
       const r = rig({ mode: "session" });
       r.host.enqueueInput({ id: "in-1", text: "go", mode: "queue" });

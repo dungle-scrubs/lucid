@@ -19,8 +19,6 @@ const BY_NAME: Record<string, HarnessName> = {
   pi: "pi",
   "pi-coding-agent": "pi",
   muse: "muse",
-  opencode: "muse",
-  "opencode-ai": "muse",
 };
 
 /** Resolve a harness name (CLI flag, env, or bare name) to hcn's name. */

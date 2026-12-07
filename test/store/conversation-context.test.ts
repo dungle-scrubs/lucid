@@ -382,6 +382,58 @@ test("hcn 0.10 subagent steps, shell exit codes and background jobs prepare cont
   });
 });
 
+test("hcn 0.9.19 subagent messages project as tool-scoped observations, never as the assistant's reply", () => {
+  // A subagent's own message carries parentCallId: it is output of the
+  // Agent call that made it, not the main loop's words. Projected as a
+  // tool entry it rides beside that call's results; projected as an
+  // assistant message it would enter a fresh session's context speaking
+  // for the agent - and it would count as the turn's last message, dropping
+  // partial tokens no completed reply ever superseded.
+  const context = projectConversationContext({
+    artifacts: [],
+    from: 0,
+    through: 4,
+    pendingInputId: "next",
+    transcript: {
+      aborted: [],
+      inputs: [{ id: "next", seq: 3, mode: "queue", status: "outstanding", text: "Continue" }],
+      events: [
+        {
+          seq: 1,
+          epoch: 1,
+          turnId: "previous",
+          event: { kind: "token", text: "partial reply" },
+        },
+        {
+          seq: 2,
+          epoch: 1,
+          turnId: "previous",
+          event: {
+            kind: "message",
+            role: "assistant",
+            text: "Subagent finished the sweep",
+            parentCallId: "agent-1",
+          },
+        },
+      ],
+    },
+  });
+  expect(context.history.map((entry) => entry.id)).toEqual(["event:1", "event:2"]);
+  // The subagent's words are an observation of the call that produced them.
+  expect(context.history[1]).toMatchObject({ kind: "tool", role: "tool" });
+  expect(JSON.parse(context.history[1]?.text ?? "")).toEqual({
+    parentCallId: "agent-1",
+    text: "Subagent finished the sweep",
+  });
+  // The main loop's own partial token survived: no full reply superseded it.
+  expect(context.history[0]).toMatchObject({
+    kind: "message",
+    role: "assistant",
+    text: "partial reply",
+    provenance: { completeness: "partial", gaps: "possible" },
+  });
+});
+
 test("an unfamiliar tool result field holds context like an unfamiliar tool field", () => {
   expect(() =>
     projectConversationContext({

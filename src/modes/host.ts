@@ -1527,17 +1527,18 @@ export const createHeadlessHost = (
   // no longer lucid's to guarantee: a lost race would have mis-attributed
   // every later disposition by one. The runner tags each turn with the send
   // that opened it precisely so this does not have to be inferred.
+  //
+  // An untagged turn is no send's answer, so it consumes no expected entry:
+  // hcn tags every turn a send opens with that send's id, and a turn with
+  // no id is one the harness started on its own (Claude reporting a
+  // finished background job, say). Taking expected[0] here would spend
+  // another input's entry on a turn that input never got.
   const pump = (async () => {
     for await (const turn of strategy.turns) {
       const turnId = currentTurnId;
       let advanced = false;
       const inputId = (turn as { inputId?: string }).inputId;
-      const at =
-        inputId === undefined
-          ? expected.length > 0
-            ? 0
-            : -1
-          : expected.findIndex((e) => e.inputId === inputId);
+      const at = inputId === undefined ? -1 : expected.findIndex((e) => e.inputId === inputId);
       if (at !== -1) {
         const exp = expected.splice(at, 1)[0];
         if (exp !== undefined && !exp.applied) {
@@ -1550,10 +1551,14 @@ export const createHeadlessHost = (
         harnessSpoke();
         // RFC-06 Emission: parse artifact fences out of message events and
         // store versions. Malformed/oversize/stale are refused with reason
-        // recorded, turn still completes.
+        // recorded, turn still completes. A message carrying parentCallId
+        // is a subagent's own (hcn 0.9.19): output of the Agent call that
+        // made it, not the main loop's reply, so no fence in it speaks for
+        // the agent and none of it is parsed.
         if (
           event.kind === EventKind.message &&
-          typeof (event as { text?: unknown }).text === "string"
+          typeof (event as { text?: unknown }).text === "string" &&
+          typeof (event as { parentCallId?: unknown }).parentCallId !== "string"
         ) {
           await handleArtifactMessage((event as { text: string }).text, turnId, deps, ctx);
         }
