@@ -66,7 +66,17 @@ const eventEntry = (row: TranscriptEvent): ContextEntry | null => {
   if (e.kind === EventKind.tool) {
     // Project the recorded tool result, never executable instructions or a
     // raw process envelope. An unknown result shape remains quoted JSON.
-    const fields = ["name", "id", "callId", "input", "output", "result", "error", "status"];
+    const fields = [
+      "name",
+      "id",
+      "callId",
+      "parentCallId",
+      "input",
+      "output",
+      "result",
+      "error",
+      "status",
+    ];
     if (
       typeof e.name !== "string" ||
       Object.keys(e).some((field) => field !== "kind" && !fields.includes(field))
@@ -84,7 +94,7 @@ const eventEntry = (row: TranscriptEvent): ContextEntry | null => {
     // absent, because unknown is not success. Any other field is a format
     // this projection has not read yet, and holds preparation like an
     // unfamiliar tool field does.
-    const fields = ["name", "callId", "result", "isError"];
+    const fields = ["name", "callId", "parentCallId", "result", "isError", "exitCode"];
     if (Object.keys(e).some((field) => field !== "kind" && !fields.includes(field)))
       throw new ContextPreparationError(
         `Unsupported tool result content at ${row.seq}; upgrade context preparation to read this format`,
@@ -124,7 +134,12 @@ const eventEntry = (row: TranscriptEvent): ContextEntry | null => {
     e.kind === EventKind.progress ||
     // Accounting the harness reported about itself: not something the
     // agent said or was told, so it never enters a fresh session's context.
-    e.kind === EventKind.usage
+    e.kind === EventKind.usage ||
+    // The harness reporting on its own jobs. What the job did reaches the
+    // context through its tool calls and results; the status does not.
+    e.kind === EventKind.background ||
+    // hcn's notice about the stream itself, for the person reading.
+    e.kind === EventKind.warning
   )
     return null;
   throw new ContextPreparationError(

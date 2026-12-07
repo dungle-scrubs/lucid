@@ -41,7 +41,13 @@ export type HarnessEvent =
       readonly [k: string]: unknown;
     }
   | { readonly kind: typeof EventKind.token; readonly text: string }
-  | { readonly kind: typeof EventKind.message; readonly role: string; readonly text: string }
+  | {
+      readonly kind: typeof EventKind.message;
+      readonly role: string;
+      readonly text: string;
+      /** Set on a subagent's own message: the Agent call that made it. */
+      readonly parentCallId?: string;
+    }
   | { readonly kind: typeof EventKind.progress; readonly label: string }
   | {
       readonly kind: typeof EventKind.tool;
@@ -49,6 +55,8 @@ export type HarnessEvent =
       readonly input?: unknown;
       /** The harness's own id for the call, when it reports one. */
       readonly callId?: string;
+      /** Set on a subagent's own step: the Agent call that made it. */
+      readonly parentCallId?: string;
     }
   | {
       readonly kind: typeof EventKind.toolResult;
@@ -57,6 +65,18 @@ export type HarnessEvent =
       readonly result?: unknown;
       /** Absent means unknown, not success (hcn ADR 0012). */
       readonly isError?: boolean;
+      /** A shell call's exit code, where the harness states it. */
+      readonly exitCode?: number;
+      /** Set on a subagent's own step: the Agent call that made it. */
+      readonly parentCallId?: string;
+    }
+  | { readonly kind: typeof EventKind.warning; readonly message: string }
+  | {
+      readonly kind: typeof EventKind.background;
+      /** The harness's own job id. */
+      readonly id: string;
+      readonly state: string;
+      readonly [field: string]: unknown;
     }
   | {
       readonly kind: typeof EventKind.usage;
