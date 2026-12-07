@@ -31,7 +31,17 @@ test("Pi setup creates a missing settings file with the extension at mode 0600",
   try {
     const file = join(root, "agent", "settings.json");
     const output: string[] = [];
-    const deps = { rootDir: join(root, "records"), onOutput: (line: string) => output.push(line) };
+    const deps = {
+      rootDir: join(root, "records"),
+      onOutput: (line: string) => output.push(line),
+      // HCN from LUCID_HCN: the Node report never reads this machine.
+      interpreterLookup: {
+        env: "/fixed/hcn",
+        nodeEnv: "",
+        configLocation: { home: root, xdgConfigHome: join(root, "xdg") },
+        which: () => null,
+      },
+    };
     expect(await dispatch(cli(file), deps)).toEqual({
       kind: "connection-setup",
       verdict: "installed",
@@ -43,8 +53,9 @@ test("Pi setup creates a missing settings file with the extension at mode 0600",
     expect(lstatSync(file).mode & 0o777).toBe(0o600);
     expect(JSON.parse(output.pop() ?? "null")).toEqual({
       hooksFile: file,
+      interpreter: { path: null, source: null, stable: false, hcnSource: "env" },
       message:
-        "Lucid's Pi extension is configured in this Pi settings file. Start a new Pi session so the extension's session_start registers it. Setup alone does not mean Lucid is listening.",
+        "Lucid's Pi extension is configured in this Pi settings file. Start a new Pi session so the extension's session_start registers it. Setup alone does not mean Lucid is listening. HCN comes from LUCID_HCN and runs directly, so node_path does not apply.",
       ready: false,
       reason: null,
       status: "installed",

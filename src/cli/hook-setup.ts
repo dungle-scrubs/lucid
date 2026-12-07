@@ -13,6 +13,7 @@ import { atomicSidecar } from "../store/atomic-file.js";
 import type { AppendLock } from "../store/flock.js";
 import { acquireAppendLock, LockError } from "../store/flock.js";
 import { selfInvocation, shellCommand } from "./invocation.js";
+import type { SetupInterpreter } from "./setup-interpreter.js";
 
 export interface HookSetupResult {
   readonly hooksFile: string;
@@ -21,6 +22,8 @@ export interface HookSetupResult {
   readonly reason: string | null;
   readonly status: "installed" | "unchanged" | "refused";
   readonly trustRequired: true;
+  /** Which Node hooks will use to run HCN (RFC 36), attached by the command. */
+  readonly interpreter?: SetupInterpreter;
 }
 
 export interface LucidHookEvent {
