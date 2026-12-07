@@ -72,6 +72,9 @@ A patch is green only when `bun run check` is green. Do not skip gates via `-k n
     extension: one verified continuation and four proven refusals
   - `scripts/smoke-interactive.ts` - the mode with no `hcn` in it at all: a
     claude session lucid does not own, reached through project-scope hooks
+  - `scripts/smoke-registration-env.ts` - the real Claude SessionStart hook
+    under a PATH with no Node: a visible failure and a retryable publish
+    without `node_path`, a registration with it. Run inside Claude Code
 
   The interactive lane confirms the human-owned integration mode.
   It has a negative control:

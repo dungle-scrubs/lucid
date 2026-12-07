@@ -33,8 +33,8 @@ is found to run the harness inspection - the hook exits 0 and shows a
 failure note under the record root. A later publication from that session
 reports `registration-failed` with the recorded cause and recovery advice,
 so the record stays retryable: fix the named problem (Node can be set with
-`node_path` in the Lucid configuration file or `LUCID_NODE`) and publish
-again, or restart or resume the Codex session to re-register.
+`node_path` in the Lucid configuration file or `LUCID_NODE`), then start or
+resume the Codex session so it registers, and publish again.
 
 The handlers use SessionStart and Stop deadlines of 60 seconds and an
 Interrupt deadline of 3 seconds. Stop waits at most 45 seconds without a

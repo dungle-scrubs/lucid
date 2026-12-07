@@ -38,8 +38,8 @@ failure note under the record root. Ordinary turns stay silent. A later
 `artifact publish` from that session reports `registration-failed` with the
 recorded cause and recovery advice, so the record stays retryable: fix the
 named problem (Node can be set with `node_path` in the Lucid configuration
-file or `LUCID_NODE`) and publish again, or start a new session or run
-`/clear` to re-register.
+file or `LUCID_NODE`), then start a new session or run `/clear` so the
+session registers, and publish again.
 
 ## Why commands finish in a hook
 

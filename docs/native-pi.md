@@ -41,8 +41,8 @@ When registration is refused at session start, the session shows the
 refusal as a warning notification, and Lucid records a private failure note
 under the record root. A later publication from that session reports
 `registration-failed` with the recorded cause and recovery advice, so the
-record stays retryable: fix the named problem and publish again, or start a
-new Pi session to re-register. Because this notice is new in the extension,
+record stays retryable: fix the named problem, then start a new Pi session
+so it registers, and publish again. Because this notice is new in the extension,
 re-run `lucid connection setup --interface pi-cli` after upgrading Lucid:
 the extension file is named for its content, so its path changes.
 
