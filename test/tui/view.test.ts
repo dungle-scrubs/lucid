@@ -334,6 +334,26 @@ test("usage is bookkeeping and a tool result shows only when the harness flagged
   expect(view.lines.map((line) => line.text)).toEqual(["Bash: make", "✗ Bash failed"]);
 });
 
+test("a background job report is bookkeeping, not chat", () => {
+  const r = rig();
+  r.send(attach({ conversationId: "conv-1", secret: r.secret }));
+  const events = [
+    { kind: "background", id: "job-1", job: { type: "shell" }, state: "started" },
+    { kind: "message", role: "assistant", text: "Started the build." },
+    { kind: "background", id: "job-1", job: { type: "shell" }, state: "completed" },
+  ];
+  events.forEach((e, index) => {
+    r.send(event({ epoch: 1, n: index + 1, turnId: "t-1", event: e }));
+  });
+  const view = buildView({
+    transcript: r.host.transcript(),
+    status: r.host.status(),
+    rung: "",
+    draft: "",
+  });
+  expect(view.lines.map((line) => line.text).join("\n")).not.toContain("[background]");
+});
+
 test("historical HCN refusal prose is replaced at presentation without rewriting the transcript", () => {
   const r = rig();
   r.send(attach({ conversationId: "conv-1", secret: r.secret }));

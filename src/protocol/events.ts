@@ -70,6 +70,11 @@ export const EventKind = {
    * Sparse observations, never totals lucid derives. Lossless by the same
    * rule as compaction: nothing else on the stream can rebuild it. */
   usage: "usage",
+  /** The harness's own report on a job it runs beside the turn: a
+   * background shell or agent, or an inline Agent call (hcn 0.9.19). It can
+   * arrive between turns. Lossless - a job's start or end nobody recorded
+   * cannot be rebuilt from anything else on the stream. */
+  background: "background",
   done: "done",
 } as const;
 
@@ -81,6 +86,7 @@ export const EVENT_CLASS = {
   "approval-cleared": "lossless",
   "approval-disposition": "lossless",
   "approval-request": "lossless",
+  background: "lossless",
   compaction: "lossless",
   context: "droppable",
   done: "lossless",

@@ -55,6 +55,13 @@ describe("compaction (hcn ADR 0009)", () => {
   });
 });
 
+describe("background jobs (hcn 0.9.19)", () => {
+  test("lossless: a job's start or end nobody recorded cannot be rebuilt", () => {
+    expect(classOfEventKind(EventKind.background)).toBe("lossless");
+    expect(LOSSLESS_KINDS).toContain(EventKind.background);
+  });
+});
+
 describe("tool results and usage (hcn ADR 0012)", () => {
   test("both are lossless: a result or a count nobody recorded cannot be rebuilt", () => {
     for (const kind of [EventKind.toolResult, EventKind.usage]) {

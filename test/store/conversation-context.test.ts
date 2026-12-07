@@ -306,6 +306,75 @@ test("a tool call's native id and its recorded result reach the context whole, a
   expect(JSON.stringify(context)).not.toContain("costUsd");
 });
 
+test("hcn 0.10 subagent steps, shell exit codes and background jobs prepare context", () => {
+  // Shapes from hcn 0.9.19 (background, parentCallId) and 0.10.2 (exitCode).
+  const context = projectConversationContext({
+    artifacts: [],
+    from: 0,
+    through: 5,
+    pendingInputId: "next",
+    transcript: {
+      aborted: [],
+      inputs: [{ id: "next", seq: 4, mode: "queue", status: "outstanding", text: "Continue" }],
+      events: [
+        {
+          seq: 1,
+          epoch: 1,
+          turnId: "previous",
+          event: {
+            kind: "tool",
+            name: "Bash",
+            input: { command: "false" },
+            callId: "call-9",
+            parentCallId: "agent-1",
+          },
+        },
+        {
+          seq: 2,
+          epoch: 1,
+          turnId: "previous",
+          event: {
+            kind: "tool-result",
+            callId: "call-9",
+            result: "Exit code 1",
+            isError: true,
+            exitCode: 1,
+            parentCallId: "agent-1",
+          },
+        },
+        {
+          seq: 3,
+          epoch: 1,
+          turnId: "previous",
+          event: {
+            kind: "background",
+            id: "job-1",
+            job: { type: "agent" },
+            state: "completed",
+            callId: "agent-1",
+          },
+        },
+      ],
+    },
+  });
+  // A background observation is the harness reporting on its own jobs, not
+  // something the agent said or was told: it projects to nothing.
+  expect(context.history.map((entry) => entry.id)).toEqual(["event:1", "event:2"]);
+  expect(JSON.parse(context.history[0]?.text ?? "")).toEqual({
+    name: "Bash",
+    callId: "call-9",
+    parentCallId: "agent-1",
+    input: { command: "false" },
+  });
+  expect(JSON.parse(context.history[1]?.text ?? "")).toEqual({
+    callId: "call-9",
+    parentCallId: "agent-1",
+    result: "Exit code 1",
+    isError: true,
+    exitCode: 1,
+  });
+});
+
 test("an unfamiliar tool result field holds context like an unfamiliar tool field", () => {
   expect(() =>
     projectConversationContext({

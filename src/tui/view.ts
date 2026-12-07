@@ -193,6 +193,8 @@ const UNRENDERED: readonly HarnessEventKind[] = [
   EventKind.identity,
   // Token counts the harness reported about itself: bookkeeping, not chat.
   EventKind.usage,
+  // A job's start and end: the harness's bookkeeping. Its tool calls show.
+  EventKind.background,
 ];
 
 /** A tool result is shown only when the harness flagged it as an error; a
