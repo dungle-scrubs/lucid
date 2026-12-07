@@ -392,6 +392,65 @@ describe("interactive role", () => {
     });
   });
 
+  test("a refused session-start helper result is shown as a warning notification", async () => {
+    const helper = helperSpawn();
+    helper.output = JSON.stringify({
+      kind: "refused",
+      message: "The native owner could not be corroborated.",
+      reason: "owner-unknown",
+      v: 1,
+    });
+    const notices: { level: string; message: string }[] = [];
+    const handlers = loadInteractive(helper.spawn);
+    await handlers.get("session_start")?.(
+      {},
+      {
+        ...tuiContext(),
+        ui: { notify: (message: string, level: string) => notices.push({ level, message }) },
+      },
+    );
+    await settle();
+    expect(notices).toEqual([
+      { level: "warning", message: "The native owner could not be corroborated." },
+    ]);
+  });
+
+  test("a registered session-start helper result shows no notification", async () => {
+    const helper = helperSpawn();
+    helper.output = JSON.stringify({
+      generation: "g",
+      kind: "registered",
+      registrationId: "r",
+      v: 1,
+    });
+    const notices: { level: string; message: string }[] = [];
+    const handlers = loadInteractive(helper.spawn);
+    await handlers.get("session_start")?.(
+      {},
+      {
+        ...tuiContext(),
+        ui: { notify: (message: string, level: string) => notices.push({ level, message }) },
+      },
+    );
+    await settle();
+    expect(notices).toEqual([]);
+  });
+
+  test("a silent session-start helper shows no notification", async () => {
+    const helper = helperSpawn();
+    const notices: { level: string; message: string }[] = [];
+    const handlers = loadInteractive(helper.spawn);
+    await handlers.get("session_start")?.(
+      {},
+      {
+        ...tuiContext(),
+        ui: { notify: (message: string, level: string) => notices.push({ level, message }) },
+      },
+    );
+    await settle();
+    expect(notices).toEqual([]);
+  });
+
   test("session_shutdown runs the session-shutdown helper", async () => {
     const helper = helperSpawn();
     const handlers = loadInteractive(helper.spawn);

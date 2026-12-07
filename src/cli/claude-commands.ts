@@ -1,3 +1,4 @@
+import { readProcessOwner } from "../process-owner.js";
 import { isWireId } from "../protocol/frames.js";
 import type { ClaudeOperation } from "../store/claude-proposals.js";
 import { CLAUDE_PROPOSAL_MARKER, saveClaudeProposal } from "../store/claude-proposals.js";
@@ -40,13 +41,16 @@ export function claudeCommandSession(
 }
 
 /** Callback authority for a Claude session: caller ancestry reaches the registered owner and
- * the callback names the registered session. Hooks alone may use it; tool commands may not. */
+ * the callback names the registered session. Hooks alone may use it; tool commands may not.
+ * RFC 36: the session also names the failure note this authority may read on the refusal path. */
 export function claudeSessionAuthority(nativeSessionId: string): RegistrationAuthority {
   return nativeRegistrationAuthority(
     (candidate) =>
       candidate.harness === "claude" &&
       candidate.interface === "claude-cli" &&
       candidate.nativeSessionId === nativeSessionId,
+    readProcessOwner,
+    { interface: "claude-cli", nativeSessionId },
   );
 }
 

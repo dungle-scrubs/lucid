@@ -160,6 +160,16 @@ a repeat is a no-op and a reused ID with different content is a
 a crash between them leaves the record held, and a repeat of the same
 publication heals it.
 
+The fallback applies only without a failure note. A session whose
+SessionStart registration was attempted and failed leaves a private note
+under the registry, keyed by interface and native session. A refusal-path
+caller that names that session (and, when the note stores an owner, is its
+ancestor) gets `registration-failed` instead: the publication records a
+retryable `publication-connection-failed` that names the cause and recovery
+advice, never the terminal fallback. A successful registration retires its
+note, and registration operations prune notes whose owner is gone or that
+are ownerless and older than a week.
+
 The fallback is terminal. The record then runs as an ordinary managed record
 on its saved driver preference: `bound` and a later
 `publication-connection-failed` are refused, a later publication into the

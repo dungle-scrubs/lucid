@@ -36,7 +36,7 @@ async function nativeFixture(): Promise<NativeFixture> {
         session_id: "native-author",
         source: "startup",
       },
-      { owner: async () => owner, role: undefined },
+      { owner: async () => ({ ok: true, owner }), role: undefined },
     );
     expect(registration.ok).toBe(true);
     const nativeAuthority = nativeCommandAuthority({
@@ -104,7 +104,7 @@ test("selecting another record cannot escape an unresolved offer to the same nat
     });
     const callback = { cwd: root, hook_event_name: "Stop", session_id: "native-author" };
     const options = {
-      native: { owner: async () => owner, role: undefined },
+      native: { owner: async () => ({ ok: true, owner }), role: undefined },
       signal: new AbortController().signal,
     };
     expect(await runCodexHook(conversations(root), callback, options)).toMatchObject({
@@ -177,7 +177,7 @@ test("native command delivery preserves full feedback and only its parent can se
           now += ms;
         },
       },
-      native: { owner: async () => owner, role: undefined },
+      native: { owner: async () => ({ ok: true, owner }), role: undefined },
       signal: new AbortController().signal,
     };
     const callback = { cwd: root, hook_event_name: "Stop", session_id: "native-author" };
@@ -244,7 +244,7 @@ test("native command delivery preserves full feedback and only its parent can se
           session_id: "native-author",
           source: "resume",
         },
-        { owner: async () => owner, role: undefined },
+        { owner: async () => ({ ok: true, owner }), role: undefined },
       ),
     ).toMatchObject({ ok: true });
     const returned = openWriter(dir);
@@ -306,7 +306,7 @@ test("the first empty wait starts at Stop, expires once, and a pending Interrupt
           now += ms;
         },
       },
-      native: { owner: async () => owner, role: undefined },
+      native: { owner: async () => ({ ok: true, owner }), role: undefined },
       signal: new AbortController().signal,
     };
     const before = viewConversation(dir).state;
@@ -347,7 +347,7 @@ test("Stop and Interrupt use the selected record even when an unrelated history 
     const records = conversations(root);
     const callback = { cwd: root, hook_event_name: "Stop", session_id: "native-author" };
     let now = Date.now();
-    const native = { owner: async () => owner, role: undefined };
+    const native = { owner: async () => ({ ok: true, owner }), role: undefined };
     const signal = new AbortController().signal;
     const result = await runCodexHook(records, callback, {
       native,

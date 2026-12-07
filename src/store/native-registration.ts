@@ -11,6 +11,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   ownerPresence,
   type ProcessProbe,
@@ -18,10 +19,17 @@ import {
   readParentPid,
   readProcessOwner,
 } from "../process-owner.js";
-import type { NativeBinding, NativeInterface } from "../protocol/connection.js";
-import { connectionId, parseNativeBinding, sameNativeHistory } from "../protocol/connection.js";
+import type { NativeBinding } from "../protocol/connection.js";
+import {
+  connectionId,
+  NATIVE_INTERFACES,
+  type NativeInterface,
+  parseNativeBinding,
+  sameNativeHistory,
+} from "../protocol/connection.js";
+import { isWireId } from "../protocol/frames.js";
 import type { ProcessOwner } from "../protocol/process-owner.js";
-import { sameProcessOwner } from "../protocol/process-owner.js";
+import { parseProcessOwner, sameProcessOwner } from "../protocol/process-owner.js";
 import { atomicSidecar } from "./atomic-file.js";
 import { classifyStoreFailure, type StoreFailureCode, validConversationId } from "./errors.js";
 import { type AppendLock, acquireAppendLock, LockError } from "./flock.js";
@@ -29,6 +37,18 @@ import { type AppendLock, acquireAppendLock, LockError } from "./flock.js";
 export interface RegistrationAuthority {
   readonly callerOwns: (capture: NativeCapture) => boolean | undefined;
   readonly ownerPresence: (owner: ProcessOwner) => boolean | undefined;
+  /** RFC 36: the caller's own native session, set only for parent-eligible
+   * callers (Claude `CLAUDE_CODE_SESSION_ID`, Pi `PI_SESSION_ID`, Codex when
+   * `CODEX_SESSION_ID === CODEX_THREAD_ID`, never under `LUCID_NATIVE_ROLE`).
+   * It is read only on the refusal path and grants no registration, binding,
+   * listening or delivery authority. */
+  readonly callerSession?: {
+    readonly interface: NativeInterface;
+    readonly nativeSessionId: string;
+  };
+  /** RFC 36: whether the caller's ancestry reaches this owner. Backed by the
+   * same cached probe as `callerOwns`, so one command reads one process view. */
+  readonly callerAncestryOwns?: (owner: ProcessOwner) => boolean | undefined;
 }
 
 /** A lifecycle adapter supplies this after it has verified parent-session provenance. */
@@ -42,6 +62,7 @@ export interface RegistrationFailure {
     | "native-identity-conflict"
     | "owner-unknown"
     | "registration-busy"
+    | "registration-failed"
     | "registration-missing"
     | "registration-store-unavailable"
     | "stale-registration";
@@ -49,6 +70,237 @@ export interface RegistrationFailure {
 type RegistrationResult<TValue> =
   | { readonly ok: true; readonly value: TValue }
   | RegistrationFailure;
+
+/** RFC 36 section 5: one recorded registration failure, written by a hook
+ * whose SessionStart registration was attempted and failed. */
+export interface RegistrationFailureNote {
+  readonly interface: NativeInterface;
+  readonly nativeSessionId: string;
+  /** The native owner, when the hook could corroborate one. */
+  readonly owner?: ProcessOwner;
+  readonly reason: string;
+  /** A compatibility diagnostic code, such as `hcn-interpreter-missing`. */
+  readonly diagnostic?: string;
+  readonly message: string;
+  /** Epoch milliseconds. */
+  readonly time: number;
+}
+
+/** Ownerless notes are pruned after one week; notes with a stored owner when that owner is gone. */
+const FAILURE_NOTE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const FAILURE_NOTE_MESSAGE_MAX = 300;
+
+/** The recovery advice a matching note appends, per interface. */
+const NOTE_RECOVERY: Partial<Record<NativeInterface, string>> = {
+  "claude-cli": "Start a new Claude Code session or run /clear.",
+  "codex-cli": "Start or resume the Codex session.",
+  "pi-cli": "Start a new Pi session.",
+};
+
+/** RFC 36: the message a matching failure note yields, with its recovery advice. */
+export function registrationFailureMessage(iface: NativeInterface, message: string): string {
+  const recovery = NOTE_RECOVERY[iface];
+  return recovery === undefined
+    ? `This session's Lucid connection failed when it started: ${message}`
+    : `This session's Lucid connection failed when it started: ${message} ${recovery}`;
+}
+
+const object = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** Bounded to 300 characters with terminal controls stripped, on write and on read. */
+const failureNoteMessage = (message: string): string | null =>
+  stripVTControlCharacters(message)
+    .replace(/\p{Cc}/gu, "")
+    .slice(0, FAILURE_NOTE_MESSAGE_MAX)
+    .trim() || null;
+
+function failureNoteKey(iface: NativeInterface, nativeSessionId: string): string {
+  return createHash("sha256")
+    .update(JSON.stringify([iface, nativeSessionId]))
+    .digest("hex");
+}
+
+function failureNotePath(dir: string, iface: NativeInterface, nativeSessionId: string): string {
+  return join(dir, "failures", `${failureNoteKey(iface, nativeSessionId)}.json`);
+}
+
+/** The private-directory check `.registrations/` itself gets, applied to `failures/`. */
+function privateFailureDir(dir: string): string | null {
+  try {
+    const stat = lstatSync(join(dir, "failures"));
+    if (
+      !stat.isDirectory() ||
+      stat.isSymbolicLink() ||
+      (stat.mode & 0o777) !== 0o700 ||
+      stat.uid !== process.getuid?.()
+    )
+      return null;
+    return join(dir, "failures");
+  } catch {
+    return null;
+  }
+}
+
+function parseFailureNote(value: unknown): RegistrationFailureNote | null {
+  if (!object(value)) return null;
+  const message = typeof value.message === "string" ? failureNoteMessage(value.message) : null;
+  const owner = value.owner === undefined ? undefined : parseProcessOwner(value.owner);
+  if (
+    typeof value.interface !== "string" ||
+    !Object.hasOwn(NATIVE_INTERFACES, value.interface) ||
+    typeof value.nativeSessionId !== "string" ||
+    !isWireId(value.nativeSessionId) ||
+    typeof value.reason !== "string" ||
+    value.reason.length === 0 ||
+    message === null ||
+    typeof value.time !== "number" ||
+    !Number.isSafeInteger(value.time) ||
+    value.time <= 0 ||
+    (value.owner !== undefined && owner === undefined) ||
+    (value.diagnostic !== undefined && typeof value.diagnostic !== "string")
+  )
+    return null;
+  return {
+    interface: value.interface as NativeInterface,
+    nativeSessionId: value.nativeSessionId,
+    ...(owner === undefined ? {} : { owner }),
+    reason: value.reason,
+    ...(value.diagnostic === undefined ? {} : { diagnostic: value.diagnostic }),
+    message,
+    time: value.time,
+  };
+}
+
+/** A note is read with the same private-file checks as a registration. Every
+ * failed check, an unreadable file, and a corrupt body are ignored (RFC 36). */
+function readFailureNote(path: string): RegistrationFailureNote | null {
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const stat = fstatSync(fd);
+      if (
+        !stat.isFile() ||
+        stat.size > 16_384 ||
+        (stat.mode & 0o777) !== 0o600 ||
+        stat.uid !== process.getuid?.()
+      )
+        return null;
+      return parseFailureNote(JSON.parse(readFileSync(fd, "utf8")));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** The one note a refusal-path caller may read: its interface and session must
+ * equal the caller's, and a stored owner must be the caller's ancestor. */
+function matchingFailureNote(dir: string, authority: RegistrationAuthority): string | undefined {
+  const session = authority.callerSession;
+  if (session === undefined) return undefined;
+  const failures = privateFailureDir(dir);
+  if (failures === null) return undefined;
+  const note = readFailureNote(
+    join(failures, `${failureNoteKey(session.interface, session.nativeSessionId)}.json`),
+  );
+  if (note === null) return undefined;
+  if (note.interface !== session.interface || note.nativeSessionId !== session.nativeSessionId)
+    return undefined;
+  if (note.owner !== undefined) {
+    const owns =
+      authority.callerAncestryOwns === undefined
+        ? undefined
+        : probeAuthority(authority.callerAncestryOwns, note.owner);
+    if (owns !== true) return undefined;
+  }
+  return registrationFailureMessage(session.interface, note.message);
+}
+
+/** RFC 36: a successful registration retires its own note and any
+ * same-interface note of the same owner (`/clear` in one process). */
+function removeFailureNotes(dir: string, registration: NativeBinding): void {
+  const failures = privateFailureDir(dir);
+  if (failures === null) return;
+  try {
+    unlinkSync(failureNotePath(dir, registration.interface, registration.nativeSessionId));
+  } catch {
+    /* An absent note is the common case after a first successful start. */
+  }
+  let names: readonly string[];
+  try {
+    names = readdirSync(failures).filter((name) => /^[0-9a-f]{64}\.json$/.test(name));
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const note = readFailureNote(join(failures, name));
+    if (
+      note?.owner === undefined ||
+      note.interface !== registration.interface ||
+      !sameProcessOwner(note.owner, registration.owner)
+    )
+      continue;
+    try {
+      unlinkSync(join(failures, name));
+    } catch {
+      /* Best effort: the registration itself already succeeded. */
+    }
+  }
+}
+
+/** RFC 36: registration operations prune notes whose stored owner is gone and
+ * ownerless notes older than the TTL. */
+function pruneFailureNotes(dir: string, authority: RegistrationAuthority, now: number): void {
+  const failures = privateFailureDir(dir);
+  if (failures === null) return;
+  let names: readonly string[];
+  try {
+    names = readdirSync(failures).filter((name) => /^[0-9a-f]{64}\.json$/.test(name));
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const note = readFailureNote(join(failures, name));
+    if (note === null) continue;
+    const stale =
+      note.owner !== undefined
+        ? probeAuthority(authority.ownerPresence, note.owner) === false
+        : now - note.time > FAILURE_NOTE_TTL_MS;
+    if (!stale) continue;
+    try {
+      unlinkSync(join(failures, name));
+    } catch {
+      /* Pruning is best effort; the next operation retries it. */
+    }
+  }
+}
+
+/** RFC 36 section 5: record one failed registration attempt. Best effort: a
+ * busy or unavailable registry never changes the hook's own result. */
+export function recordRegistrationFailure(root: string, note: RegistrationFailureNote): void {
+  if (!isWireId(note.nativeSessionId)) return;
+  const message = failureNoteMessage(note.message);
+  if (message === null) return;
+  try {
+    withRegistrations(root, (dir) => {
+      mkdirSync(join(dir, "failures"), { mode: 0o700, recursive: true });
+      if (privateFailureDir(dir) === null) return;
+      atomicSidecar(failureNotePath(dir, note.interface, note.nativeSessionId), {
+        interface: note.interface,
+        nativeSessionId: note.nativeSessionId,
+        ...(note.owner === undefined ? {} : { owner: note.owner }),
+        reason: note.reason,
+        ...(note.diagnostic === undefined ? {} : { diagnostic: note.diagnostic }),
+        message,
+        time: note.time,
+      });
+    });
+  } catch {
+    /* Best effort: the hook's own result stands whatever the registry did. */
+  }
+}
 
 /** Integration intent only. The record's listener-enabled action consumes this request. */
 export interface NativeListenRequest {
@@ -108,10 +360,12 @@ export function callerAncestryOwns(
 /** Requires ancestry and independent native-session proof; without an adapter it authorizes nothing.
  * Cache only caller ancestry within one command. Session and final owner checks stay fresh.
  * A hook that has already verified its parent passes the same process probe, so one command
- * reads one process view (RFC 28: the parent check and the registration corroborate together). */
+ * reads one process view (RFC 28: the parent check and the registration corroborate together).
+ * RFC 36: a caller session names the refusal-path note this authority may read. */
 export function nativeRegistrationAuthority(
   verifySession: (capture: NativeCapture) => boolean | undefined = () => undefined,
   probe: ProcessProbe = readProcessOwner,
+  session?: RegistrationAuthority["callerSession"],
 ): RegistrationAuthority {
   const snapshots = new Map<number, ReturnType<typeof readProcessOwner>>();
   const cached: ProcessProbe = (pid) => {
@@ -124,6 +378,8 @@ export function nativeRegistrationAuthority(
       return ancestry === true ? verifySession(capture) : ancestry;
     },
     ownerPresence: (owner) => ownerPresence(owner, cached),
+    ...(session === undefined ? {} : { callerSession: session }),
+    callerAncestryOwns: (owner) => callerAncestryOwns(owner, cached),
   };
 }
 
@@ -267,6 +523,9 @@ export function registerNativeSession(
         join(dir, `${registrationKey(registration.interface, registration.owner)}.json`),
         registration,
       );
+      // RFC 36: the session connected, so its failure note (and any note of the
+      // same owner for this interface) no longer explains anything.
+      removeFailureNotes(dir, registration);
       return { ok: true, value: registration };
     } catch {
       return failure(
@@ -351,6 +610,7 @@ export function withNativeRegistration<TValue>(
         unlinkSync(registration.path);
         return [];
       });
+      pruneFailureNotes(dir, authority, Date.now());
     } catch {
       return failure(
         "registration-store-unavailable",
@@ -372,11 +632,16 @@ export function withNativeRegistration<TValue>(
         "More than one native registration matches this process. Resolve the conflicting registrations before connecting.",
       );
     const entry = matches[0];
-    if (!entry)
+    if (!entry) {
+      // RFC 36: with no matching registration, a parent-eligible caller reads
+      // its own failure note. An ignored note leaves the reason unchanged.
+      const failed = matchingFailureNote(dir, authority);
+      if (failed !== undefined) return failure("registration-failed", failed);
       return failure(
         "registration-missing",
         "No verified native registration matches this process. Set up the native integration and reconnect.",
       );
+    }
     const registration = entry.binding;
     if (reference !== undefined && registration.registrationId !== reference)
       return failure(

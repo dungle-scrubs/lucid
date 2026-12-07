@@ -120,3 +120,29 @@ test("Codex command context cannot establish desktop or another harness identity
     }),
   ).toBeUndefined();
 });
+
+test("a tool command names its own Claude or Pi session for a failure note, never under a role", () => {
+  const base = { codexSessionId: undefined, codexThreadId: undefined, role: undefined };
+  expect(nativeCommandAuthority({ ...base, claudeSessionId: "claude-1" }).callerSession).toEqual({
+    interface: "claude-cli",
+    nativeSessionId: "claude-1",
+  });
+  expect(nativeCommandAuthority({ ...base, piSessionId: "pi-1" }).callerSession).toEqual({
+    interface: "pi-cli",
+    nativeSessionId: "pi-1",
+  });
+  expect(
+    nativeCommandAuthority({ ...base, role: "headless", claudeSessionId: "claude-1" })
+      .callerSession,
+  ).toBeUndefined();
+  expect(
+    nativeCommandAuthority({ ...base, claudeSessionId: "bad\u0007id" }).callerSession,
+  ).toBeUndefined();
+  expect(
+    nativeCommandAuthority({
+      codexSessionId: "parent",
+      codexThreadId: "child",
+      role: undefined,
+    }).callerSession,
+  ).toBeUndefined();
+});

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DispatchDeps } from "../../src/cli/dispatch.js";
@@ -7,6 +7,7 @@ import { dispatch } from "../../src/cli/dispatch.js";
 import { captureClaudeAuthor, runClaudeHook } from "../../src/cli/hooks/claude.js";
 import { claudeContextSlice } from "../../src/cli/native-listening.js";
 import { conversations } from "../../src/cli/record-addressing.js";
+import type { CompatibilityDiagnostic } from "../../src/harness/compatibility.js";
 import { prepareNativeFeedback } from "../../src/modes/native-preparation.js";
 import { readProcessOwner } from "../../src/process-owner.js";
 import type { ProcessOwner } from "../../src/protocol/process-owner.js";
@@ -19,6 +20,7 @@ import {
 import { readConnection } from "../../src/store/connection-view.js";
 import { readOfferedContext } from "../../src/store/context-offer.js";
 import { openWriter, viewConversation } from "../../src/store/conversation-host.js";
+import { registrationFailureMessage } from "../../src/store/native-registration.js";
 
 const SESSION = "claude-parent";
 
@@ -33,7 +35,7 @@ interface ClaudeFixture {
 
 const native = (owner: ProcessOwner, blockCap = 8) => ({
   blockCap,
-  owner: async () => owner,
+  owner: async () => ({ ok: true, owner }),
   role: undefined,
 });
 
@@ -142,7 +144,7 @@ test("SessionStart registers only the parent Claude Code lifecycle", async () =>
       await captureClaudeAuthor(
         root,
         { ...start, source: "startup" },
-        { ...deps, owner: async () => undefined },
+        { ...deps, owner: async () => ({ ok: false }) },
       ),
     ).toMatchObject({ ok: false, reason: "owner-unknown" });
     // A `--agent` main session carries agent_type without agent_id and is a parent lifecycle.
@@ -474,6 +476,162 @@ test("a Claude Code command without a registered session refuses and keeps the p
     expect(result.publication).toEqual({ status: "published", version: 1 });
     expect(result.connection).toMatchObject({ reason: "registration-missing" });
     expect(result.connection.proposal).toBeUndefined();
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("a failed Claude SessionStart registration is visible in the session and stays retryable", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-claude-failed-start-"));
+  try {
+    const diagnostic: CompatibilityDiagnostic = {
+      v: 1,
+      code: "hcn-interpreter-missing",
+      harness: null,
+      hcn: { lookupRoot: null, path: null, source: null },
+      message:
+        "Lucid could not find Node to run HCN: no node executable is on this process's PATH.",
+      observedAt: new Date().toISOString(),
+      operation: "starting HCN",
+      origin: "runtime-start",
+      remedy:
+        'Set node_path = "/absolute/path/to/node" in the Lucid configuration file, then try again.',
+      scope: "runtime",
+      severity: "error",
+    };
+    const failing = {
+      blockCap: 8,
+      owner: async () => ({ ok: false as const, diagnostic }),
+      role: undefined,
+    };
+    const start = {
+      cwd: root,
+      hook_event_name: "SessionStart",
+      session_id: SESSION,
+      source: "startup",
+    };
+    // The registration failed, and its note records why (RFC 36).
+    const failed = await captureClaudeAuthor(root, start, failing);
+    if (failed.ok) throw new Error("Expected a failed registration");
+    expect(failed).toMatchObject({ ok: false, reason: "owner-unknown" });
+    expect(failed.message).toContain("could not find Node to run HCN");
+    const [noteName] = readdirSync(join(root, ".registrations", "failures"));
+    if (!noteName) throw new Error("Missing failure note");
+    expect(
+      JSON.parse(readFileSync(join(root, ".registrations", "failures", noteName), "utf8")),
+    ).toMatchObject({
+      interface: "claude-cli",
+      nativeSessionId: SESSION,
+      reason: "owner-unknown",
+      diagnostic: "hcn-interpreter-missing",
+    });
+    // SessionStart shows the failure as a systemMessage; the session continues.
+    const output: string[] = [];
+    await dispatch(["_claude-hook"], {
+      claudeHookFn: (records, payload, options) =>
+        runClaudeHook(records, payload, { ...options, native: failing }),
+      onOutput: (line) => output.push(line),
+      readStdinFn: async () => JSON.stringify(start),
+      rootDir: root,
+    });
+    expect(output).toEqual([
+      JSON.stringify({ systemMessage: registrationFailureMessage("claude-cli", failed.message) }),
+    ]);
+    // A publication from that session reports the failed start, not a terminal fallback.
+    const request = join(root, "publication.json");
+    writeFileSync(
+      request,
+      JSON.stringify({
+        artifact: {
+          artifactId: "doc",
+          bytes:
+            '<html><head><meta name="lucid-theme" content="adaptive"></head><body><p>failed start</p></body></html>',
+          contentType: "text/html",
+          version: 1,
+        },
+        creationId: "failed-start",
+        serverUrl: "http://127.0.0.1:17454",
+        workingDirectory: root,
+      }),
+    );
+    await dispatch(["artifact", "publish", "--request", request, "--json"], {
+      claudeSession: SESSION,
+      onOutput: (line) => output.push(line),
+      rootDir: root,
+    });
+    const published = JSON.parse(output.pop() ?? "null");
+    expect(published.publication).toEqual({ status: "published", version: 1 });
+    expect(published.connection).toMatchObject({
+      reason: "registration-failed",
+      state: "setup-required",
+    });
+    // Stop stays silent so a broken session does not print on every turn.
+    expect(
+      await runClaudeHook(
+        conversations(root),
+        { cwd: root, hook_event_name: "Stop", session_id: SESSION },
+        { native: failing, signal: new AbortController().signal },
+      ),
+    ).toEqual({ kind: "skipped" });
+    // Once the session registers, the note is retired and publishing proposes again.
+    const owner = readProcessOwner(process.pid);
+    if (!owner) throw new Error("Test process identity unavailable");
+    expect(await captureClaudeAuthor(root, start, native(owner))).toMatchObject({ ok: true });
+    expect(existsSync(join(root, ".registrations", "failures", noteName))).toBe(false);
+    const retry = join(root, "retry.json");
+    writeFileSync(
+      retry,
+      JSON.stringify({
+        artifact: {
+          artifactId: "doc",
+          bytes:
+            '<html><head><meta name="lucid-theme" content="adaptive"></head><body><p>retry</p></body></html>',
+          contentType: "text/html",
+          version: 2,
+        },
+        conversationId: published.conversationId,
+        serverUrl: "http://127.0.0.1:17454",
+      }),
+    );
+    await dispatch(["artifact", "publish", "--request", retry, "--json"], {
+      claudeSession: SESSION,
+      onOutput: (line) => output.push(line),
+      rootDir: root,
+    });
+    const recovered = JSON.parse(output.pop() ?? "null");
+    expect(recovered.connection).toMatchObject({ reason: "connection-pending" });
+    expect(typeof recovered.connection.proposal).toBe("string");
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("a skipped or non-wire SessionStart writes no failure note", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-claude-note-skip-"));
+  try {
+    const start = {
+      cwd: root,
+      hook_event_name: "SessionStart",
+      session_id: SESSION,
+      source: "startup",
+    };
+    const failing = { blockCap: 8, owner: async () => ({ ok: false as const }), role: undefined };
+    for (const skipped of [
+      { ...start, agent_id: "child", agent_type: "Explore" },
+      { ...start, source: "compact" },
+    ])
+      expect(await captureClaudeAuthor(root, skipped, failing)).toEqual({
+        ok: true,
+        skipped: true,
+      });
+    expect(await captureClaudeAuthor(root, start, { ...failing, role: "headless" })).toEqual({
+      ok: true,
+      skipped: true,
+    });
+    expect(
+      await captureClaudeAuthor(root, { ...start, session_id: "not\u0007wire" }, failing),
+    ).toMatchObject({ ok: false, reason: "owner-unknown" });
+    expect(existsSync(join(root, ".registrations"))).toBe(false);
   } finally {
     rmSync(root, { force: true, recursive: true });
   }

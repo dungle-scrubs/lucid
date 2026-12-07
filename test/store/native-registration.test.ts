@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readProcessOwner } from "../../src/process-owner.js";
@@ -8,7 +20,10 @@ import { acquireAppendLock } from "../../src/store/flock.js";
 import {
   callerAncestryOwns,
   nativeRegistrationAuthority,
+  type RegistrationFailureNote,
+  recordRegistrationFailure,
   registerNativeSession,
+  registrationFailureMessage,
   removeNativeRegistration,
   withNativeRegistration,
 } from "../../src/store/native-registration.js";
@@ -449,4 +464,269 @@ test("shutdown removal reports a busy registry instead of waiting", () => {
   } finally {
     rmSync(root, { force: true, recursive: true });
   }
+});
+describe("registration failure notes (RFC 36)", () => {
+  const OWNER = { executable: "/native/codex", pid: 123, startedAt: "123:456" };
+  const OTHER_OWNER = { executable: "/native/codex", pid: 456, startedAt: "456:789" };
+  const SESSION = "native-failed";
+
+  const rootOf = (kind: string): string =>
+    mkdtempSync(join(tmpdir(), `lucid-registration-note-${kind}-`));
+
+  const note = (over: Partial<RegistrationFailureNote> = {}): RegistrationFailureNote => ({
+    interface: "codex-cli",
+    nativeSessionId: SESSION,
+    reason: "owner-unknown",
+    message: "The Codex native process could not be verified.",
+    time: Date.now(),
+    ...over,
+  });
+
+  const failureKey = (iface: string, nativeSessionId: string): string =>
+    createHash("sha256")
+      .update(JSON.stringify([iface, nativeSessionId]))
+      .digest("hex");
+
+  /** A note written as the store writes one, so read-side rules are testable. */
+  const writeNote = (root: string, value: RegistrationFailureNote): string => {
+    const dir = join(root, ".registrations", "failures");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const path = join(dir, `${failureKey(value.interface, value.nativeSessionId)}.json`);
+    writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+    return path;
+  };
+
+  const noteNames = (root: string): string[] =>
+    readdirSync(join(root, ".registrations", "failures")).filter((name) => name.endsWith(".json"));
+
+  const readNote = (root: string, name: string): unknown =>
+    JSON.parse(readFileSync(join(root, ".registrations", "failures", name), "utf8"));
+
+  /** A refusal-path authority: no registrations exist, so only the note is read. */
+  const caller = (
+    session: {
+      readonly interface: "claude-cli" | "codex-cli" | "pi-cli";
+      readonly nativeSessionId: string;
+    },
+    ancestry: boolean | undefined,
+  ) => ({
+    callerOwns: () => undefined,
+    ownerPresence: () => true,
+    callerSession: session,
+    callerAncestryOwns: () => ancestry,
+  });
+
+  const lookup = (root: string, ancestry: boolean | undefined) =>
+    withNativeRegistration(
+      root,
+      undefined,
+      () => "unexpected",
+      caller({ interface: "codex-cli", nativeSessionId: SESSION }, ancestry),
+    );
+
+  test("a failed registration writes a bounded, control-stripped note", () => {
+    const root = rootOf("write");
+    try {
+      const noisy = `line\u001b[31m\u0007 with terminal controls and ${"x".repeat(400)}`;
+      recordRegistrationFailure(
+        root,
+        note({ diagnostic: "hcn-launch-failed", message: noisy, time: 42 }),
+      );
+      const [name] = noteNames(root);
+      if (!name) throw new Error("Missing failure note");
+      expect(name).toBe(`${failureKey("codex-cli", SESSION)}.json`);
+      expect(readNote(root, name)).toEqual({
+        interface: "codex-cli",
+        nativeSessionId: SESSION,
+        reason: "owner-unknown",
+        diagnostic: "hcn-launch-failed",
+        message: `line with terminal controls and ${"x".repeat(300 - 32)}`,
+        time: 42,
+      });
+      expect(statSync(join(root, ".registrations", "failures", name)).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("a non-wire session id or an empty message writes no note", () => {
+    const root = rootOf("skip");
+    try {
+      recordRegistrationFailure(root, note({ nativeSessionId: "bad\u0007id" }));
+      recordRegistrationFailure(root, note({ message: "\u001b[31m\u0007" }));
+      expect(existsSync(join(root, ".registrations"))).toBe(false);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("a busy or unavailable registry never changes the hook's own result", () => {
+    const root = rootOf("busy");
+    try {
+      const lock = acquireAppendLock(join(root, ".registrations", "registry"));
+      try {
+        expect(() => recordRegistrationFailure(root, note())).not.toThrow();
+      } finally {
+        lock.release();
+      }
+      expect(readdirSync(join(root, ".registrations")).includes("failures")).toBe(false);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("a matching note yields registration-failed with recovery advice", () => {
+    const root = rootOf("match");
+    try {
+      recordRegistrationFailure(root, note());
+      expect(lookup(root, undefined)).toEqual({
+        ok: false,
+        reason: "registration-failed",
+        message: registrationFailureMessage(
+          "codex-cli",
+          "The Codex native process could not be verified.",
+        ),
+      });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("the note matches only its own session and interface", () => {
+    const root = rootOf("session");
+    try {
+      recordRegistrationFailure(root, note());
+      expect(
+        withNativeRegistration(
+          root,
+          undefined,
+          () => "unexpected",
+          caller({ interface: "codex-cli", nativeSessionId: "another-session" }, true),
+        ),
+      ).toMatchObject({ ok: false, reason: "registration-missing" });
+      expect(
+        withNativeRegistration(
+          root,
+          undefined,
+          () => "unexpected",
+          caller({ interface: "claude-cli", nativeSessionId: SESSION }, true),
+        ),
+      ).toMatchObject({ ok: false, reason: "registration-missing" });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("a stored owner must be the caller's ancestor", () => {
+    const root = rootOf("owner");
+    try {
+      writeNote(root, note({ owner: OWNER }));
+      for (const ancestry of [false, undefined]) {
+        expect(lookup(root, ancestry)).toMatchObject({ ok: false, reason: "registration-missing" });
+      }
+      expect(lookup(root, true)).toMatchObject({ ok: false, reason: "registration-failed" });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("an unreadable, corrupt, or wrongly-shaped note is ignored, never store-unavailable", () => {
+    const root = rootOf("ignore");
+    try {
+      const path = join(
+        root,
+        ".registrations",
+        "failures",
+        `${failureKey("codex-cli", SESSION)}.json`,
+      );
+      mkdirSync(join(root, ".registrations", "failures"), { recursive: true, mode: 0o700 });
+      // A corrupt body.
+      writeFileSync(path, "{not json", { mode: 0o600 });
+      expect(lookup(root, true)).toMatchObject({ ok: false, reason: "registration-missing" });
+      // A wrong file mode.
+      writeFileSync(path, JSON.stringify(note()), { mode: 0o600 });
+      chmodSync(path, 0o644);
+      expect(lookup(root, true)).toMatchObject({ ok: false, reason: "registration-missing" });
+      // A symlink to a valid note body.
+      const target = join(root, "target.json");
+      writeFileSync(target, JSON.stringify(note()), { mode: 0o600 });
+      rmSync(path);
+      symlinkSync(target, path);
+      expect(lookup(root, true)).toMatchObject({ ok: false, reason: "registration-missing" });
+      // A non-private failures directory.
+      rmSync(path);
+      writeFileSync(path, JSON.stringify(note()), { mode: 0o600 });
+      chmodSync(join(root, ".registrations", "failures"), 0o755);
+      expect(lookup(root, true)).toMatchObject({ ok: false, reason: "registration-missing" });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("a successful registration removes its own note and the same owner's, and keeps others", () => {
+    const root = rootOf("removal");
+    try {
+      writeNote(root, note({ owner: OWNER }));
+      writeNote(root, note({ nativeSessionId: "cleared-session", owner: OWNER }));
+      writeNote(root, note({ nativeSessionId: "kept-session", owner: OTHER_OWNER }));
+      const registered = registerNativeSession(
+        root,
+        {
+          harness: "codex",
+          interface: "codex-cli",
+          nativeSessionId: SESSION,
+          owner: OWNER,
+          workingDirectory: root,
+        },
+        { callerOwns: () => true, ownerPresence: () => true },
+      );
+      expect(registered.ok).toBe(true);
+      // The note for the registered session and the same owner's other-session
+      // note are gone (`/clear` in one process); the other owner's note stays.
+      const [remaining] = noteNames(root);
+      if (!remaining) throw new Error("Missing remaining note");
+      expect(readNote(root, remaining)).toMatchObject({
+        interface: "codex-cli",
+        nativeSessionId: "kept-session",
+      });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("registration operations prune notes of departed owners and stale ownerless notes", () => {
+    const root = rootOf("prune");
+    try {
+      writeNote(root, note({ owner: OWNER }));
+      writeNote(root, note({ nativeSessionId: "stale", time: 1 }));
+      writeNote(root, note({ nativeSessionId: "fresh", time: Date.now() }));
+      // The lookup itself is a registration operation: it prunes the departed
+      // owner's note and the week-old ownerless note, then matches the fresh one.
+      expect(
+        withNativeRegistration(root, undefined, () => "unexpected", {
+          callerOwns: () => undefined,
+          ownerPresence: (owner: { readonly pid: number }) => owner.pid !== OWNER.pid,
+          callerSession: { interface: "codex-cli" as const, nativeSessionId: "fresh" },
+        }),
+      ).toMatchObject({ ok: false, reason: "registration-failed" });
+      expect(noteNames(root)).toHaveLength(1);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("an authority without a caller session never reads a note", () => {
+    const root = rootOf("no-session");
+    try {
+      recordRegistrationFailure(root, note());
+      expect(
+        withNativeRegistration(root, undefined, () => "unexpected", {
+          callerOwns: () => undefined,
+          ownerPresence: () => true,
+        }),
+      ).toMatchObject({ ok: false, reason: "registration-missing" });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
 });

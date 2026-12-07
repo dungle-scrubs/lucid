@@ -27,6 +27,15 @@ that the session is listening. Codex may load hooks from more than one
 configuration layer; inspect `/hooks` for other active registrations too.
 See [Codex's hook documentation](https://learn.chatgpt.com/docs/hooks).
 
+When SessionStart cannot register the session - for example when no Node
+is found to run the harness inspection - the hook exits 0 and shows a
+`systemMessage` in the session naming the cause, and records a private
+failure note under the record root. A later publication from that session
+reports `registration-failed` with the recorded cause and recovery advice,
+so the record stays retryable: fix the named problem (Node can be set with
+`node_path` in the Lucid configuration file or `LUCID_NODE`), then start or
+resume the Codex session so it registers, and publish again.
+
 The handlers use SessionStart and Stop deadlines of 60 seconds and an
 Interrupt deadline of 3 seconds. Stop waits at most 45 seconds without a
 model request. Managed headless children and native subagents cannot claim
