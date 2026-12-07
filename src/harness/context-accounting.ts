@@ -1,21 +1,29 @@
 import { EventKind } from "../protocol/events.js";
+import { type CompatibilityDiagnostic, failureDiagnostic, launchFailure } from "./compatibility.js";
 import { decodeHarnessLine } from "./events.js";
 import { inspectedExecutable } from "./inspection-facts.js";
 import type { HarnessDeps, HcnProcess } from "./process.js";
-import { flag, terminateHcn } from "./process.js";
+import { flag, settlesWithin, terminateHcn } from "./process.js";
 import type { ContextCount, ContextCountFailure, ContextCountOptions } from "./runner.js";
 
 const MAX_RESPONSE = 65_536;
 const PROBE_TIMEOUT_MS = 60_000;
 // hcn owns a 30-second probe and up to ten seconds of native cleanup.
 const CLEANUP_GRACE_MS = 12_000;
+/** How long a probe whose input pipe broke gets to exit on its own, so a
+ * launch failure is reported as one rather than as a transport error. */
+const INPUT_FAILURE_GRACE_MS = 1_000;
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const positive = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-const unavailable = (reason: ContextCountFailure): ContextCount => ({
+const unavailable = (
+  reason: ContextCountFailure,
+  diagnostic?: CompatibilityDiagnostic,
+): ContextCount => ({
   status: "unavailable",
   reason,
+  ...(diagnostic === undefined ? {} : { diagnostic }),
 });
 
 function readCount(raw: string, options: ContextCountOptions): ContextCount {
@@ -124,8 +132,9 @@ export async function countContext(
       ],
       options.cwd === undefined ? {} : { cwd: options.cwd },
     );
-  } catch {
-    return finish(unavailable("transport"));
+  } catch (cause) {
+    const diagnostic = failureDiagnostic(cause);
+    return finish(unavailable("transport", diagnostic));
   }
   let cancel!: (reason: ContextCountFailure) => void;
   const interrupted = new Promise<{ readonly reason: ContextCountFailure }>((resolve) => {
@@ -134,7 +143,6 @@ export async function countContext(
   const abort = (): void => cancel("cancelled");
   options.signal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(() => cancel("timeout"), deps.accountingTimeoutMs ?? PROBE_TIMEOUT_MS);
-  void proc.inputError?.then(() => cancel("transport"));
   let out = "";
   let overflow = false;
   const stdout = (async () => {
@@ -157,11 +165,17 @@ export async function countContext(
     ([, , code]) => ({ code }),
     () => ({ reason: "transport" as const }),
   );
+  // A broken input pipe is usually HCN dying; let it finish so the launch
+  // check below sees its exit, and stop it only if it does not.
+  const inputFailed = async (): Promise<void> => {
+    if (!(await settlesWithin(complete, INPUT_FAILURE_GRACE_MS))) cancel("transport");
+  };
+  void proc.inputError?.then(inputFailed);
   try {
     proc.write(options.prompt);
     proc.endInput();
   } catch {
-    cancel("transport");
+    void inputFailed();
   }
   if (options.signal?.aborted) abort();
   const outcome = await Promise.race([complete, interrupted]);
@@ -173,6 +187,13 @@ export async function countContext(
     proc.disposeOutput();
     return finish(unavailable(outcome.reason));
   }
+  const launch = await launchFailure(
+    { spawnError: proc.spawnError, wroteStdout: out.trim() !== "", code: outcome.code },
+    deps.installation,
+    "execution-check",
+    { harness: options.harness, ...(options.model === undefined ? {} : { model: options.model }) },
+  );
+  if (launch) return finish(unavailable("transport", launch));
   if (outcome.code !== 0) {
     const result = readCount(out, options);
     if (

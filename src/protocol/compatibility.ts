@@ -18,6 +18,7 @@ export const COMPATIBILITY_CODES = [
   "selection-unsupported",
   "hcn-interpreter-missing",
   "hcn-interpreter-invalid",
+  "hcn-launch-failed",
 ] as const;
 
 export interface CompatibilityDiagnostic {

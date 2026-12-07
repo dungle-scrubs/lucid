@@ -13,8 +13,10 @@
 
 import { EventKind } from "../protocol/events.js";
 import {
+  type CompatibilityDiagnostic,
   diagnosticMessage,
   failureDiagnostic,
+  launchFailure,
   refusalDetail,
   safeFact,
   selectionProblem,
@@ -66,6 +68,12 @@ const drainStderr = (proc: { readonly stderr: AsyncIterable<string> }, _label: s
   })();
 };
 
+/** What a failed HCN launch is reported against. */
+interface LaunchContext {
+  readonly origin?: CompatibilityDiagnostic["origin"] | undefined;
+  readonly choice?: { readonly harness: string; readonly model?: string | undefined };
+}
+
 export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
   const log = deps.log ?? (() => {});
   const safeRefusal = (
@@ -99,6 +107,9 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
     argv: readonly string[],
     cwd?: string,
     signal?: AbortSignal,
+    /** Where a failed launch is reported; null leaves it to the caller's
+     * own degradation. */
+    launch: LaunchContext | null = {},
   ): Promise<{ out: string[]; err: string[]; code: number | null }> => {
     if (signal?.aborted)
       throw new HarnessRefusal("inspection-cancelled", "hcn inspection cancelled");
@@ -132,6 +143,15 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
     try {
       const [out, err, code] = await Promise.race([completed, interrupted.promise]);
       success = true;
+      if (launch !== null) {
+        const diagnostic = await launchFailure(
+          { spawnError: proc.spawnError, wroteStdout: out.length > 0, code },
+          deps.installation,
+          launch.origin,
+          launch.choice,
+        );
+        if (diagnostic) throw new HarnessSpawnError(diagnosticMessage(diagnostic), diagnostic);
+      }
       return { out, err, code };
     } finally {
       clearTimeout(timer);
@@ -196,6 +216,10 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
         ],
         choice.runtime?.cwd,
         choice.signal,
+        {
+          origin: choice.diagnosticOrigin ?? "selection-check",
+          choice: { harness, model: choice.model },
+        },
       );
       if (check.code !== 0) {
         const refusal = [...check.out, ...check.err]
@@ -259,7 +283,12 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
     }
     if (choice?.signal?.aborted)
       throw new HarnessRefusal("inspection-cancelled", "hcn inspection cancelled");
-    const facts = factCache.get(harness) ?? (await readFacts(harness, choice?.signal));
+    const facts =
+      factCache.get(harness) ??
+      (await readFacts(harness, choice?.signal, {
+        origin: choice?.diagnosticOrigin ?? "selection-check",
+        choice: { harness, model: choice?.model },
+      }));
     factCache.set(harness, facts);
     return runtime === undefined ? facts : { ...facts, runtime };
   };
@@ -288,15 +317,19 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
     }
   };
   const factCache = new Map<HarnessName, HarnessFacts>();
-  const readFacts = async (harness: HarnessName, signal?: AbortSignal): Promise<HarnessFacts> => {
-    const { out, err, code } = await runToCompletion(
+  const readFacts = async (
+    harness: HarnessName,
+    signal?: AbortSignal,
+    launch?: LaunchContext,
+  ): Promise<HarnessFacts> => {
+    const { out, code } = await runToCompletion(
       ["inspect", harness, "--json"],
       undefined,
       signal,
+      launch,
     );
-    if (code !== 0) {
-      throw new HarnessRefusal("inspect-failed", err.join("\n") || `hcn inspect exited ${code}`);
-    }
+    // Raw stderr is never a detail; the caller explains the failure.
+    if (code !== 0) throw new HarnessRefusal("inspect-failed", `hcn inspect exited ${code}`);
     const parsed = JSON.parse(out.join("\n")) as Record<string, unknown>;
     const vocabulary = vocabularyOf(parsed);
     const contextManagement = nativeContextManagement(parsed.nativeContextManagement);
@@ -321,17 +354,20 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
     model: string,
     mode: HarnessMode,
   ): Promise<CapabilityResult> => {
-    const { out, err, code } = await runToCompletion([
-      "inspect",
-      harness,
-      "--capabilities",
-      "--mode",
-      mode,
-      ...flag("--model", model === "" ? undefined : model),
-    ]);
-    if (code !== 0) {
-      throw new HarnessRefusal("capabilities-failed", err.join("\n") || `hcn exited ${code}`);
-    }
+    const { out, code } = await runToCompletion(
+      [
+        "inspect",
+        harness,
+        "--capabilities",
+        "--mode",
+        mode,
+        ...flag("--model", model === "" ? undefined : model),
+      ],
+      undefined,
+      undefined,
+      { origin: "selection-check", choice: { harness, model } },
+    );
+    if (code !== 0) throw new HarnessRefusal("capabilities-failed", `hcn exited ${code}`);
     return JSON.parse(out.join("\n")) as CapabilityResult;
   };
 
@@ -404,9 +440,16 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
         proc.disposeOutput();
       })();
     };
-    const removeAbort = (): void => opts.signal?.removeEventListener("abort", terminate);
-    opts.signal?.addEventListener("abort", terminate, { once: true });
-    if (opts.signal?.aborted) terminate();
+    // Set only when Lucid chose to stop the run. A failed prompt write is a
+    // symptom of HCN dying, so it must not hide a launch failure.
+    let stoppedByLucid = false;
+    const stop = (): void => {
+      stoppedByLucid = true;
+      terminate();
+    };
+    const removeAbort = (): void => opts.signal?.removeEventListener("abort", stop);
+    opts.signal?.addEventListener("abort", stop, { once: true });
+    if (opts.signal?.aborted) stop();
     void proc.inputError?.then(terminate);
     try {
       proc.write(opts.prompt);
@@ -421,13 +464,26 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
     return {
       async *[Symbol.asyncIterator]() {
         let drained = false;
+        let wroteStdout = false;
         try {
           for await (const line of lines(proc.stdout)) {
+            if (line.trim() !== "") wroteStdout = true;
             const event = decodeHarnessLine(line);
             if (event !== null) yield safeRefusal(event, opts, "execution-check");
           }
           drained = true;
-          await proc.exited;
+          const code = await proc.exited;
+          // A run Lucid stopped is not a launch failure: the supervisor
+          // reports a killed HCN as exit 1.
+          if (!stoppedByLucid) {
+            const diagnostic = await launchFailure(
+              { spawnError: proc.spawnError, wroteStdout, code },
+              deps.installation,
+              "execution-check",
+              { harness: opts.harness, model: opts.model },
+            );
+            if (diagnostic) throw new HarnessSpawnError(diagnosticMessage(diagnostic), diagnostic);
+          }
         } finally {
           // Abandonment is not an ending. A consumer that stops reading -
           // the host closing mid-turn, a `break`, a thrown error - leaves
@@ -491,8 +547,11 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
       settleOpen = resolve;
     });
 
+    let wroteStdout = false;
+    let closeRequested = false;
     const pump = (async () => {
       for await (const line of lines(proc.stdout)) {
+        if (line.trim() !== "") wroteStdout = true;
         const event = decodeHarnessLine(line);
         if (event === null) continue;
 
@@ -589,6 +648,19 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
       currentTurn?.close();
       turnsQueue.close();
       settleAll({ disposition: "rejected", reason: "closed" });
+      // Output ended before the session opened, and not because Lucid asked:
+      // say whether HCN ever started before the open settles.
+      if (!sawSession && refusal === null && closedInfo === null && !closeRequested) {
+        const code = await proc.exited;
+        const diagnostic = await launchFailure(
+          { spawnError: proc.spawnError, wroteStdout, code },
+          deps.installation,
+          "session-handshake",
+          { harness: opts.harness, model: opts.model },
+        );
+        if (diagnostic && refusal === null)
+          refusal = new HarnessSpawnError(diagnosticMessage(diagnostic), diagnostic);
+      }
       settleOpen();
       await proc.exited;
     })();
@@ -598,7 +670,6 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
     // and it would race the pump, settling before the refusal it is about to
     // read. A deadline is the only thing that bounds the silent case, and
     // the pump settles every case that actually produces output.
-    let closeRequested = false;
     const requestClose = (): void => {
       if (closeRequested) return;
       closeRequested = true;
@@ -703,6 +774,7 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
           ],
           target.cwd,
           target.signal,
+          null,
         );
         return nativeContinuationSettings(JSON.parse(out.join("\n")), code, target);
       } catch (cause) {
@@ -726,7 +798,12 @@ export const createHcnRunner = (deps: HarnessDeps): HarnessRunner => {
       // The mode does not exist before the hcn release carrying ticket
       // 01; until then every call degrades to no live list, and the
       // served choices keep the curated baseline.
-      const { out, code } = await runToCompletion(["inspect", harness, "--models", "--json"]);
+      const { out, code } = await runToCompletion(
+        ["inspect", harness, "--models", "--json"],
+        undefined,
+        undefined,
+        null,
+      );
       if (code !== 0) return [];
       try {
         const parsed = JSON.parse(out.join("\n")) as { models?: unknown };

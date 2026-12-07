@@ -35,8 +35,11 @@ test("a missing HCN fails at inspection while healthy and damaged records stay r
   const headers = { "x-lucid-token": server.token };
   try {
     const defaults = await (await fetch(`${server.url}/api/defaults`, { headers })).json();
-    expect(defaults.error).toContain("inspection");
-    expect(defaults.compatibility).toMatchObject([{ code: "inspection-unavailable" }]);
+    expect(defaults.error).toContain("HCN could not start:");
+    expect(defaults.error).toContain("(ENOENT)");
+    expect(defaults.compatibility).toMatchObject([
+      { code: "hcn-launch-failed", origin: "selection-check", scope: "runtime" },
+    ]);
     for (const id of ["healthy", "damaged", "healthy"]) {
       const response = await fetch(`${server.url}/api/conversations/${id}`, { headers });
       expect(response.status).toBe(200);

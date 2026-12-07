@@ -17,6 +17,9 @@ import type { HcnInstallation } from "./compatibility.js";
 
 export interface HcnProcess {
   readonly inputError?: Promise<void>;
+  /** The errno code of a failed launch, or null once the process closed
+   * without one. Absent when the spawner cannot tell. */
+  readonly spawnError?: Promise<string | null>;
   readonly stdout: AsyncIterable<string>;
   readonly stderr: AsyncIterable<string>;
   readonly exited: Promise<number | null>;
