@@ -1,8 +1,5 @@
 # Active RFCs
 
-RFC 36 drafts [HCN interpreter resolution and visible registration failures](36_hcn-interpreter-and-visible-registration-failures.rfc.md).
-It is accepted for implementation (v3, after two review passes): Lucid chooses the Node interpreter for a package-local HCN, and a failed native registration names its cause in the publish refusal.
-
 RFC 32 drafts [any-session handoff to Lucid](32_any-session-handoff-to-lucid.rfc.md).
 It is a draft: any plain session supplies artifact plus continuation text, one local command creates the record and attaches, and the source holds through a 30-minute review window.
 
@@ -11,6 +8,13 @@ It is a draft: a parked `headless-session` run holds presence forever and blocks
 
 RFC 30 defines [native feedback context by reference](30_native-feedback-context-by-reference.rfc.md).
 It is accepted for implementation after two Muse review passes and amends RFC 26's transport-limit rule. Claude Code is measured and enabled; Codex keeps inline-only delivery until its own slice is measured.
+
+RFC 36 (HCN interpreter resolution and visible registration failures, v3)
+is implemented in main (#352, #353, #354, #355, #356; hcn 0.10.5). Its
+proposal and reviews are preserved in commit `f5f3dfc`. Current contracts live
+in [HCN operation feedback](../compatibility.md), [drivers](../drivers.md),
+and the native pages for [Claude](../native-claude.md),
+[Codex](../native-codex.md) and [Pi](../native-pi.md).
 
 RFC 28 (Pi native extension bridge and verified headless resume, v6) and
 RFC 35 (Pi native settings and extension loading for bound continuation, v3)
