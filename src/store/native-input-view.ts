@@ -2,7 +2,7 @@ import { compatibilityText } from "../protocol/compatibility.js";
 import type { NativeOutcome } from "../protocol/connection.js";
 import { nativeInputCancellationCheck, requiresNativeConnection } from "../protocol/connection.js";
 import type { ConnectionStatus, NativeInputDelivery } from "../protocol/connection-status.js";
-import { EventKind } from "../protocol/events.js";
+import { EventKind, isSubagentEvent } from "../protocol/events.js";
 import type { ChannelState } from "../protocol/reducer.js";
 import type { Transcript } from "./log.js";
 
@@ -161,7 +161,8 @@ function transcriptOutcomes(transcript: Transcript): ReadonlyMap<string, NativeO
     else if (
       event.kind === EventKind.message &&
       event.role === "assistant" &&
-      typeof event.text === "string"
+      typeof event.text === "string" &&
+      !isSubagentEvent(event)
     )
       outcomes.set(turnId, { kind: "answer", text: event.text });
     else if (

@@ -48,7 +48,7 @@ import {
   detectArtifactBlocks,
   quoteForRefusal,
 } from "../protocol/artifacts.js";
-import { EventKind } from "../protocol/events.js";
+import { EventKind, isSubagentEvent } from "../protocol/events.js";
 import type { NativeIntent } from "../protocol/execution.js";
 import { ARTIFACT_BYTES_MAX } from "../protocol/frames.js";
 import { HubError } from "../protocol/hub-errors.js";
@@ -1558,7 +1558,7 @@ export const createHeadlessHost = (
         if (
           event.kind === EventKind.message &&
           typeof (event as { text?: unknown }).text === "string" &&
-          typeof (event as { parentCallId?: unknown }).parentCallId !== "string"
+          !isSubagentEvent(event as { parentCallId?: unknown })
         ) {
           await handleArtifactMessage((event as { text: string }).text, turnId, deps, ctx);
         }

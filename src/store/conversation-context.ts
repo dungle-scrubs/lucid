@@ -1,4 +1,4 @@
-import { EventKind } from "../protocol/events.js";
+import { EventKind, isSubagentEvent } from "../protocol/events.js";
 import { hashBlob } from "./blobs.js";
 import type { ArtifactVersion, Transcript, TranscriptEvent } from "./log.js";
 
@@ -41,7 +41,7 @@ const eventEntry = (row: TranscriptEvent): ContextEntry | null => {
   // tool-scoped observation it rides beside that call's results; projected
   // as a message it would enter a fresh session's context speaking for the
   // agent.
-  if (e.kind === EventKind.message && typeof e.parentCallId === "string")
+  if (e.kind === EventKind.message && isSubagentEvent(e) && typeof e.text === "string")
     return {
       ...base,
       kind: "tool",
@@ -205,7 +205,7 @@ export function projectConversationContext(options: {
       row.event.kind === EventKind.message &&
       row.event.role === "assistant" &&
       typeof row.event.text === "string" &&
-      typeof row.event.parentCallId !== "string"
+      !isSubagentEvent(row.event)
     )
       lastMessages.set(row.turnId, Math.max(lastMessages.get(row.turnId) ?? -1, row.seq));
   for (const row of transcript.events) {

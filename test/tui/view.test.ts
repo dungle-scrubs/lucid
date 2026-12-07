@@ -354,6 +354,42 @@ test("a background job report is bookkeeping, not chat", () => {
   expect(view.lines.map((line) => line.text).join("\n")).not.toContain("[background]");
 });
 
+test("a subagent's message is tool activity and never hides the agent's own streamed reply", () => {
+  const r = rig();
+  r.send(attach({ conversationId: "conv-1", secret: r.secret }));
+  r.send(
+    event({
+      epoch: 1,
+      n: 1,
+      turnId: "t-1",
+      event: {
+        kind: "message",
+        role: "assistant",
+        text: "Subagent finding",
+        parentCallId: "agent-1",
+      },
+    }),
+  );
+  const transcript = r.host.transcript();
+  // A recorded token delta of the main loop's reply in the same turn.
+  const token = {
+    ...transcript.events[0],
+    seq: 0,
+    event: { kind: "token", text: "Main reply so far" },
+  };
+  const view = buildView({
+    transcript: { ...transcript, events: [token, ...transcript.events] } as typeof transcript,
+    status: r.host.status(),
+    rung: "",
+    draft: "",
+  });
+  const lines = view.lines.filter((line) => line.kind === "agent");
+  expect(lines.map((line) => [line.text, line.event])).toEqual([
+    ["Main reply so far", "token"],
+    ["Subagent finding", "tool"],
+  ]);
+});
+
 test("an hcn warning is shown as a notice, not a bare kind", () => {
   const r = rig();
   r.send(attach({ conversationId: "conv-1", secret: r.secret }));

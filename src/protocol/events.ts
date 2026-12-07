@@ -84,6 +84,12 @@ export const EventKind = {
 
 export type HarnessEventKind = (typeof EventKind)[keyof typeof EventKind];
 
+/** A Claude subagent's own step (hcn 0.9.19 `parentCallId`): output of the
+ * Agent call that made it, never the main loop's own words. Every reader
+ * that treats a message as the agent's reply asks this first. */
+export const isSubagentEvent = (event: { readonly parentCallId?: unknown }): boolean =>
+  typeof event.parentCallId === "string";
+
 export type EventClass = "droppable" | "lossless";
 
 export const EVENT_CLASS = {

@@ -5,6 +5,7 @@ import {
   DROPPABLE_KINDS,
   DROPPABLE_QUEUE_MAX,
   EventKind,
+  isSubagentEvent,
   LOSSLESS_KINDS,
   type PendingDroppable,
   supersedeTurn,
@@ -52,6 +53,14 @@ describe("compaction (hcn ADR 0009)", () => {
     expect(classOfEventKind(EventKind.compaction)).toBe("lossless");
     expect(LOSSLESS_KINDS).toContain(EventKind.compaction);
     expect(DROPPABLE_KINDS).not.toContain(EventKind.compaction);
+  });
+});
+
+describe("subagent steps (hcn 0.9.19)", () => {
+  test("a step is a subagent's only when it names the Agent call that made it", () => {
+    expect(isSubagentEvent({ parentCallId: "agent-1" })).toBe(true);
+    expect(isSubagentEvent({})).toBe(false);
+    expect(isSubagentEvent({ parentCallId: 7 })).toBe(false);
   });
 });
 
