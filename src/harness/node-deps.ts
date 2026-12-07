@@ -1,17 +1,24 @@
 import { spawn as nodeSpawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { HEADLESS_NATIVE_ROLE, NATIVE_ROLE_ENV, selfInvocation } from "../cli/invocation.js";
-import type { CompatibilityDiagnostic, HcnInstallation } from "./compatibility.js";
+import { type ConfigLocation, readNodePath } from "../config/user-config.js";
+import type { InterpreterSource } from "../protocol/compatibility.js";
+import {
+  type CompatibilityDiagnostic,
+  type HcnInstallation,
+  safeFact,
+  safeInstallation,
+} from "./compatibility.js";
 import type { HarnessDeps, HcnProcess, SpawnHcn, SpawnInteractiveHcn } from "./process.js";
 import { HarnessSpawnError } from "./runner.js";
 
-/** Where to look, injected so both package-local branches are reachable in
- * a test. Production passes nothing. */
-export interface HcnBinLookup {
+/** Where to look, injected so every branch is reachable in a test.
+ * Production passes nothing. */
+export interface HcnBinLookup extends InterpreterLookup {
   readonly env?: string;
   /** Stands in for this module's own directory. */
   readonly moduleDir?: string;
@@ -19,47 +26,185 @@ export interface HcnBinLookup {
   readonly executablePath?: string;
 }
 
-/** LUCID_HCN, then the package-local bin, then PATH.
+/** How the Node interpreter for a package-local HCN is chosen. */
+export interface InterpreterLookup {
+  /** Stands in for LUCID_NODE. */
+  readonly nodeEnv?: string;
+  readonly configLocation?: ConfigLocation;
+  /** Stands in for a PATH search. */
+  readonly which?: (command: string) => string | null;
+}
+
+const PACKAGE = "@dungle-scrubs/harness-cli-normalizer";
+
+/** The HCN entry a manifest names. Never `node_modules/.bin/hcn`, which a
+ * package manager may write as a shell shim rather than a link. */
+function manifestEntry(manifest: string): string | null {
+  let bin: unknown;
+  try {
+    bin = (JSON.parse(readFileSync(manifest, "utf8")) as { bin?: unknown }).bin;
+  } catch {
+    return null;
+  }
+  const named =
+    typeof bin === "string"
+      ? bin
+      : typeof bin === "object" && bin !== null
+        ? (bin as Record<string, unknown>).hcn
+        : undefined;
+  const entry = resolve(
+    dirname(manifest),
+    typeof named === "string" && named.trim() !== "" ? named : "dist/cli.js",
+  );
+  try {
+    return statSync(entry).isFile() ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The entry of an HCN installed under `root/node_modules`, if there is one. */
+function entryUnder(root: string): string | null {
+  return manifestEntry(resolve(root, "node_modules", PACKAGE, "package.json"));
+}
+
+export interface ResolvedHcn {
+  readonly bin: string;
+  readonly source: string;
+  /** Where the package-local lookup found HCN; absent for LUCID_HCN and PATH. */
+  readonly lookupRoot?: string;
+}
+
+/** LUCID_HCN, then the package-local entry, then PATH.
  *
- * The package-local bin is looked for twice, and the second look is the
- * one that matters for a built binary. `import.meta.url` inside a
- * `bun build --compile` executable points into the embedded filesystem, so
- * a path resolved from it names something that cannot exist and the lookup
- * falls straight through to PATH. `bun run build` is the documented
- * install, so the documented path was the one that silently picked up
- * whatever `hcn` happened to be on PATH — a stale global, in the case that
- * found this.
+ * The package-local entry is looked for more than once, and the later looks
+ * matter for a built binary. `import.meta.url` inside a `bun build
+ * --compile` executable points into the embedded filesystem, so a path
+ * resolved from it names something that cannot exist and the lookup falls
+ * straight through to PATH. `bun run build` is the documented install, so
+ * the documented path was the one that silently picked up whatever `hcn`
+ * happened to be on PATH, a stale global, in the case that found this.
  *
- * Looking beside the current directory as well fixes it for the case that
- * matters: a built binary run from inside a checkout, which is what the
- * README tells you to do. */
-export const resolveHcnBin = (opts: HcnBinLookup = {}): { bin: string; source: string } => {
+ * Looking beside the executable and the current directory as well fixes it
+ * for the case that matters: a built binary run from inside a checkout. */
+export const resolveHcnBin = (opts: HcnBinLookup = {}): ResolvedHcn => {
   const env = opts.env ?? process.env.LUCID_HCN;
   if (env !== undefined && env !== "") return { bin: env, source: "env" };
   const here = opts.moduleDir ?? dirname(fileURLToPath(import.meta.url));
   // Resolve the installed dependency from this package, including npm hoisting.
   try {
-    const manifest = createRequire(resolve(here, "lookup.cjs")).resolve(
-      "@dungle-scrubs/harness-cli-normalizer/package.json",
-    );
-    const bin = resolve(dirname(manifest), "dist/cli.js");
-    if (existsSync(bin)) return { bin, source: "package-dependency" };
+    const manifest = createRequire(resolve(here, "lookup.cjs")).resolve(`${PACKAGE}/package.json`);
+    const bin = manifestEntry(manifest);
+    if (bin) return { bin, source: "package-dependency", lookupRoot: dirname(manifest) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND") throw error;
   }
-  const beside = resolve(here, "..", "..", "node_modules", ".bin", "hcn");
-  if (existsSync(beside)) return { bin: beside, source: "node_modules" };
+  const checkout = resolve(here, "..", "..");
+  const beside = entryUnder(checkout);
+  if (beside) return { bin: beside, source: "node_modules", lookupRoot: checkout };
   const executable =
     opts.executablePath ??
     (import.meta.url.startsWith("file:///$bunfs/") ? process.execPath : undefined);
   if (executable) {
-    const bin = resolve(dirname(executable), "..", "node_modules", ".bin", "hcn");
-    if (existsSync(bin)) return { bin, source: "node_modules(executable)" };
+    const root = resolve(dirname(executable), "..");
+    const bin = entryUnder(root);
+    if (bin) return { bin, source: "node_modules(executable)", lookupRoot: root };
   }
-  const fromCwd = resolve(opts.cwd ?? process.cwd(), "node_modules", ".bin", "hcn");
-  if (existsSync(fromCwd)) return { bin: fromCwd, source: "node_modules(cwd)" };
+  const cwd = resolve(opts.cwd ?? process.cwd());
+  const fromCwd = entryUnder(cwd);
+  if (fromCwd) return { bin: fromCwd, source: "node_modules(cwd)", lookupRoot: cwd };
   return { bin: "hcn", source: "path" };
 };
+
+export type InterpreterResolution =
+  | { readonly ok: true; readonly path: string; readonly source: InterpreterSource }
+  | {
+      readonly ok: false;
+      readonly code: "hcn-interpreter-missing" | "hcn-interpreter-invalid";
+      readonly path: string | null;
+      readonly source: InterpreterSource | null;
+      readonly message: string;
+      readonly remedy: string;
+    };
+
+const executableFile = (path: string): boolean => {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** LUCID_NODE, then `node_path` in the configuration file, then PATH.
+ *
+ * A setting someone made and got wrong fails here rather than falling
+ * through: silently running a different Node would hide the mistake. No
+ * Node version is checked; HCN owns its own engine floor. */
+export function resolveInterpreter(lookup: InterpreterLookup = {}): InterpreterResolution {
+  const config = readNodePath(lookup.configLocation);
+  const where = `Set node_path = "/absolute/path/to/node" in ${config.path}, or set LUCID_NODE to that path, then try again.`;
+  const env = lookup.nodeEnv ?? process.env.LUCID_NODE;
+  if (env !== undefined && env !== "") {
+    if (isAbsolute(env) && executableFile(env)) return { ok: true, path: env, source: "env" };
+    return {
+      ok: false,
+      code: "hcn-interpreter-invalid",
+      path: env,
+      source: "env",
+      message: isAbsolute(env)
+        ? `LUCID_NODE names ${safeFact(env)}, which is not an executable file.`
+        : `LUCID_NODE must be an absolute path; it is set to "${safeFact(env) ?? ""}".`,
+      remedy: `Point LUCID_NODE at an executable Node, or unset it to use node_path in ${config.path}, then try again.`,
+    };
+  }
+  if (config.value !== null) {
+    const value = config.value;
+    if (typeof value === "string" && isAbsolute(value) && executableFile(value))
+      return { ok: true, path: value, source: "config" };
+    return {
+      ok: false,
+      code: "hcn-interpreter-invalid",
+      path: typeof value === "string" ? value : null,
+      source: "config",
+      message:
+        typeof value === "string" && isAbsolute(value)
+          ? `node_path in ${config.path} names ${safeFact(value)}, which is not an executable file.`
+          : `node_path in ${config.path} must be an absolute path or begin with ~/; it is set to ${typeof value === "string" ? `"${safeFact(value) ?? ""}"` : "a non-text value"}.`,
+      remedy: `Correct node_path in ${config.path} so it names an executable Node, or remove it and set LUCID_NODE instead, then try again.`,
+    };
+  }
+  const found = (lookup.which ?? ((command) => Bun.which(command)))("node");
+  if (found) return { ok: true, path: found, source: "path" };
+  return {
+    ok: false,
+    code: "hcn-interpreter-missing",
+    path: null,
+    source: null,
+    message: "Lucid could not find Node to run HCN: no node executable is on this process's PATH.",
+    remedy: where,
+  };
+}
+
+function interpreterProblem(
+  failure: Extract<InterpreterResolution, { ok: false }>,
+  installation: HcnInstallation,
+): CompatibilityDiagnostic {
+  return {
+    v: 1,
+    code: failure.code,
+    harness: null,
+    hcn: safeInstallation(installation),
+    message: failure.message,
+    observedAt: new Date().toISOString(),
+    operation: "starting HCN",
+    origin: "runtime-start",
+    remedy: failure.remedy,
+    scope: "runtime",
+    severity: "error",
+  };
+}
 
 const decodedOutput = (stream: NodeJS.ReadableStream | null): AsyncIterable<string> => ({
   async *[Symbol.asyncIterator]() {
@@ -160,28 +305,60 @@ export const nodeSpawnInteractiveHcn: SpawnInteractiveHcn = (argv, opts) => {
   };
 };
 
-function selectedInstallation(lookup: HcnBinLookup): {
-  readonly bin: string;
-  readonly installation: HcnInstallation;
-} {
+const PACKAGE_LOCAL = new Set([
+  "package-dependency",
+  "node_modules",
+  "node_modules(executable)",
+  "node_modules(cwd)",
+]);
+
+interface SelectedHarness {
+  readonly deps: HarnessDeps;
+  readonly diagnostic: CompatibilityDiagnostic | null;
+}
+
+/** Resolve HCN and, for a package-local one, its interpreter. Never throws
+ * for an interpreter problem: the first launch raises it, so record reads
+ * and settings stay available. */
+function selectHarness(
+  lookup: HcnBinLookup,
+  log?: (event: Record<string, unknown>) => void,
+): SelectedHarness {
   const selected = resolveHcnBin(lookup);
   const path = isAbsolute(selected.bin)
     ? selected.bin
     : Bun.which(selected.bin, { cwd: lookup.cwd ?? process.cwd() });
   const bin = path ?? selected.bin;
-  return {
-    bin,
-    installation: {
-      lookupRoot:
-        selected.source === "package-dependency"
-          ? dirname(dirname(bin))
-          : selected.source.startsWith("node_modules")
-            ? dirname(dirname(dirname(bin)))
-            : null,
-      path,
-      source: selected.source,
-    },
+  const base: HcnInstallation = {
+    lookupRoot: selected.lookupRoot ?? null,
+    path,
+    source: selected.source,
   };
+  if (!PACKAGE_LOCAL.has(selected.source)) {
+    log?.({ event: "hcn_resolved", bin, source: selected.source });
+    return { deps: harnessDeps(bin, base, (argv) => argv, log), diagnostic: null };
+  }
+  const interpreter = resolveInterpreter(lookup);
+  const installation: HcnInstallation = {
+    ...base,
+    interpreter: { path: interpreter.path, source: interpreter.source },
+  };
+  log?.({
+    event: "hcn_resolved",
+    bin,
+    source: selected.source,
+    interpreter: interpreter.path,
+    interpreterSource: interpreter.source,
+  });
+  const diagnostic = interpreter.ok ? null : interpreterProblem(interpreter, installation);
+  // Only a launch of HCN itself goes through the interpreter; callers may
+  // spawn other argv through the same deps.
+  const launch = (argv: readonly string[]): readonly string[] => {
+    if (argv[0] !== bin) return argv;
+    if (interpreter.ok) return [interpreter.path, ...argv];
+    throw new HarnessSpawnError(interpreter.message, diagnostic ?? undefined);
+  };
+  return { deps: harnessDeps(bin, installation, launch, log), diagnostic };
 }
 
 export interface HarnessStartup {
@@ -191,27 +368,25 @@ export interface HarnessStartup {
 
 /** Resolve the executable without launching it. Operations report their own failures. */
 export async function prepareNodeHarness(lookup: HcnBinLookup = {}): Promise<HarnessStartup> {
-  return { deps: nodeHarnessDeps(undefined, lookup), diagnostics: [] };
+  const { deps, diagnostic } = selectHarness(lookup);
+  return { deps, diagnostics: diagnostic ? [diagnostic] : [] };
 }
 
 export const nodeHarnessDeps = (
   log?: (event: Record<string, unknown>) => void,
   lookup: HcnBinLookup = {},
-): HarnessDeps => {
-  const { bin, installation } = selectedInstallation(lookup);
-  log?.({ event: "hcn_resolved", bin, source: installation.source });
-  return checkedDeps(bin, installation, log);
-};
+): HarnessDeps => selectHarness(lookup, log).deps;
 
-function checkedDeps(
+function harnessDeps(
   bin: string,
   installation: HcnInstallation,
+  launch: (argv: readonly string[]) => readonly string[],
   log?: (event: Record<string, unknown>) => void,
 ): HarnessDeps {
   return {
     installation,
-    spawn: (argv, opts) => spawnHcn(argv, opts, true),
-    spawnInteractive: nodeSpawnInteractiveHcn,
+    spawn: (argv, opts) => spawnHcn(launch(argv), opts, true),
+    spawnInteractive: (argv, opts) => nodeSpawnInteractiveHcn(launch(argv), opts),
     bin,
     ...(log === undefined ? {} : { log }),
   };

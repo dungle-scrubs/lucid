@@ -43,6 +43,14 @@ export function safeInstallation(installation: HcnInstallation): HcnInstallation
     lookupRoot: safeFact(installation.lookupRoot),
     path: safeFact(installation.path),
     source: safeFact(installation.source),
+    ...(installation.interpreter === undefined
+      ? {}
+      : {
+          interpreter: {
+            path: safeFact(installation.interpreter.path),
+            source: installation.interpreter.source,
+          },
+        }),
   };
 }
 

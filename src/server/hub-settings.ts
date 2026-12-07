@@ -91,7 +91,7 @@ export function createHubSettings(
   const startup = injected
     ? Promise.resolve()
     : Promise.resolve()
-        .then(() => harnessStartup ?? prepareNodeHarness())
+        .then(() => harnessStartup ?? prepareNodeHarness({ configLocation }))
         .catch(() => ({
           deps: null,
           diagnostics: [

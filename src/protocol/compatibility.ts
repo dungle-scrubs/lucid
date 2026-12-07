@@ -1,12 +1,28 @@
+/** Where the Node interpreter that runs a package-local HCN came from. */
+export type InterpreterSource = "env" | "config" | "path";
+export const INTERPRETER_SOURCES: readonly InterpreterSource[] = ["env", "config", "path"];
+
 export interface HcnInstallation {
   readonly lookupRoot: string | null;
   readonly path: string | null;
   readonly source: string | null;
+  /** Present only for a package-local HCN, which Lucid runs through Node itself. */
+  readonly interpreter?: {
+    readonly path: string | null;
+    readonly source: InterpreterSource | null;
+  };
 }
+
+export const COMPATIBILITY_CODES = [
+  "inspection-unavailable",
+  "selection-unsupported",
+  "hcn-interpreter-missing",
+  "hcn-interpreter-invalid",
+] as const;
 
 export interface CompatibilityDiagnostic {
   readonly v: 1;
-  readonly code: "inspection-unavailable" | "selection-unsupported";
+  readonly code: (typeof COMPATIBILITY_CODES)[number];
   readonly harness: {
     readonly name: string | null;
     readonly path: string | null;
@@ -57,7 +73,7 @@ export function parseCompatibilityDiagnostic(value: unknown): CompatibilityDiagn
   const harness = value.harness;
   if (
     value.v !== 1 ||
-    !["inspection-unavailable", "selection-unsupported"].includes(String(value.code)) ||
+    !(COMPATIBILITY_CODES as readonly string[]).includes(String(value.code)) ||
     !["runtime-start", "selection-check", "execution-check", "session-handshake"].includes(
       String(value.origin),
     ) ||
@@ -65,7 +81,12 @@ export function parseCompatibilityDiagnostic(value: unknown): CompatibilityDiagn
     !["warning", "error"].includes(String(value.severity)) ||
     ![value.message, value.remedy, value.operation, value.observedAt].every(text) ||
     ![hcn.path, hcn.source, hcn.lookupRoot].every(fact) ||
-    (harness !== null && (!object(harness) || ![harness.name, harness.path].every(fact)))
+    (harness !== null && (!object(harness) || ![harness.name, harness.path].every(fact))) ||
+    (hcn.interpreter !== undefined &&
+      (!object(hcn.interpreter) ||
+        !fact(hcn.interpreter.path) ||
+        (hcn.interpreter.source !== null &&
+          !(INTERPRETER_SOURCES as readonly unknown[]).includes(hcn.interpreter.source))))
   )
     return undefined;
   const cleanFact = (value: unknown): string | null =>
@@ -84,6 +105,14 @@ export function parseCompatibilityDiagnostic(value: unknown): CompatibilityDiagn
       path: cleanFact(hcn.path),
       source: cleanFact(hcn.source),
       lookupRoot: cleanFact(hcn.lookupRoot),
+      ...(object(hcn.interpreter)
+        ? {
+            interpreter: {
+              path: cleanFact(hcn.interpreter.path),
+              source: (hcn.interpreter.source ?? null) as InterpreterSource | null,
+            },
+          }
+        : {}),
     },
     harness:
       harness === null
