@@ -8,7 +8,7 @@ import type {
   InteractiveResult,
   OpenInteractiveOptions,
 } from "./runner.js";
-import { HarnessRefusal } from "./runner.js";
+import { HarnessRefusal, HarnessSpawnError } from "./runner.js";
 
 const CONTROL_BYTES_MAX = 16_384;
 const encoder = new TextEncoder();
@@ -97,6 +97,7 @@ export function openInteractive(
   let used = false;
   let closed = false;
   let cancelled = options.signal?.aborted === true;
+  let attempted = false;
   let invoked = false;
   let process: InteractiveHcnProcess | undefined;
   let termination: Promise<void> | undefined;
@@ -146,33 +147,42 @@ export function openInteractive(
             return;
           }
           const invoke = (): undefined => {
-            if (closed || cancelled || options.signal?.aborted || invoked)
+            if (closed || cancelled || options.signal?.aborted || attempted)
               throw new HarnessRefusal(
                 "native-launch-already-opened",
                 "This native launch invocation is no longer available.",
               );
+            attempted = true;
+            try {
+              process = spawn(
+                [
+                  deps.bin,
+                  "interactive",
+                  options.harness,
+                  "--interface",
+                  options.interface,
+                  "--launch-id",
+                  options.launchId,
+                  "--resume",
+                  options.resume,
+                  "--cwd",
+                  options.cwd,
+                  "--control-fd",
+                  "3",
+                  ...(options.startupPrompt === undefined
+                    ? []
+                    : ["--startup-prompt", options.startupPrompt]),
+                ],
+                { cwd: options.cwd },
+              );
+            } catch (cause) {
+              // Lucid refused before launching anything (no Node for HCN,
+              // say): nothing was created. Any other throw may follow a
+              // creation, so it stays uncertain.
+              if (!(cause instanceof HarnessSpawnError && cause.diagnostic)) invoked = true;
+              throw cause;
+            }
             invoked = true;
-            process = spawn(
-              [
-                deps.bin,
-                "interactive",
-                options.harness,
-                "--interface",
-                options.interface,
-                "--launch-id",
-                options.launchId,
-                "--resume",
-                options.resume,
-                "--cwd",
-                options.cwd,
-                "--control-fd",
-                "3",
-                ...(options.startupPrompt === undefined
-                  ? []
-                  : ["--startup-prompt", options.startupPrompt]),
-              ],
-              { cwd: options.cwd },
-            );
           };
           if (options.dispatch) options.dispatch(invoke);
           else invoke();

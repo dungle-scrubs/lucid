@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventKind } from "../protocol/events.js";
 import { parseApprovalDecision } from "../protocol/native-approval-codec.js";
+import { diagnosticMessage, launchFailure } from "./compatibility.js";
 import type { HarnessEvent } from "./events.js";
 import { decodeHarnessLine } from "./events.js";
 import type { HarnessDeps, HcnProcess } from "./process.js";
 import { flag, lines, terminateHcn } from "./process.js";
 import type { NativeApprovalEvents, StreamTurnOptions } from "./runner.js";
-import { HarnessRefusal } from "./runner.js";
+import { HarnessRefusal, HarnessSpawnError } from "./runner.js";
 
 class ApprovalChannelError extends Error {
   readonly code = "approval-channel-lost";
@@ -50,6 +51,9 @@ export function nativeApprovalStream(
       let receiver: NativeApprovalEvents | undefined;
       let live = false;
       let cancelled = false;
+      // Set only when Lucid chose to stop the turn, so a failed answer write
+      // (a symptom of HCN dying) cannot hide a launch failure.
+      let stoppedByLucid = false;
       let drained = false;
       let termination: Promise<void> | undefined;
       const terminate = (): void => {
@@ -66,12 +70,16 @@ export function nativeApprovalStream(
           child.disposeOutput();
         })();
       };
+      const stop = (): void => {
+        stoppedByLucid = true;
+        terminate();
+      };
       try {
         if (opts.signal?.aborted) throw new HarnessRefusal("aborted", "The turn was canceled");
         writeFileSync(path, opts.prompt, { encoding: "utf8", flag: "wx", mode: 0o600 });
         receiver = approval.connect({
           alive: () => live && !opts.signal?.aborted,
-          cancel: terminate,
+          cancel: stop,
           answer: (decision) => {
             const parsed = parseApprovalDecision(decision);
             const child = proc;
@@ -130,8 +138,8 @@ export function nativeApprovalStream(
           );
         live = true;
         deps.log?.({ event: "hcn_run", harness: opts.harness, turnId: opts.turnId });
-        opts.signal?.addEventListener("abort", terminate, { once: true });
-        if (opts.signal?.aborted) terminate();
+        opts.signal?.addEventListener("abort", stop, { once: true });
+        if (opts.signal?.aborted) stop();
         void child.inputError?.then(terminate);
         void child.exited.then(
           () => {
@@ -145,7 +153,9 @@ export function nativeApprovalStream(
           for await (const _chunk of child.stderr) {
           }
         })().catch(() => {});
+        let wroteStdout = false;
         for await (const line of lines(child.stdout)) {
+          if (line.trim() !== "") wroteStdout = true;
           const event = decodeHarnessLine(line);
           if (!event) continue;
           if (
@@ -156,12 +166,21 @@ export function nativeApprovalStream(
             receiver.event(event);
           else yield project(event);
         }
-        await child.exited;
+        const code = await child.exited;
         await stderr;
         drained = true;
+        if (!stoppedByLucid) {
+          const diagnostic = await launchFailure(
+            { spawnError: child.spawnError, wroteStdout, code },
+            deps.installation,
+            "execution-check",
+            { harness: opts.harness },
+          );
+          if (diagnostic) throw new HarnessSpawnError(diagnosticMessage(diagnostic), diagnostic);
+        }
       } finally {
         live = false;
-        opts.signal?.removeEventListener("abort", terminate);
+        opts.signal?.removeEventListener("abort", stop);
         try {
           if (!drained) terminate();
           await termination;

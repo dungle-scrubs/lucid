@@ -44,7 +44,8 @@ cache and existing actions. Neither path makes version-policy decisions.
 Defaults and conversation responses retain a `compatibility` list for
 operation failures. New diagnostics have format discriminator `v: 1` and
 codes `inspection-unavailable`, `selection-unsupported`,
-`hcn-interpreter-missing` or `hcn-interpreter-invalid`. They contain:
+`hcn-interpreter-missing`, `hcn-interpreter-invalid` or `hcn-launch-failed`.
+They contain:
 
 - the affected operation, origin, observation time, scope, and severity;
 - a safe message and advice to check the operation and settings and retry;
@@ -62,8 +63,14 @@ and remaining executable details, excluding timestamps. There are no package
 repair buttons or automatic retries. An older open client needs a page reload
 after changing the server's client bundle.
 
-Structured HCN refusals keep their issue codes. Unstructured process failures
-receive a generic operation explanation; raw stderr, configuration contents,
+Structured HCN refusals keep their issue codes. An HCN that never started
+is `hcn-launch-failed`: the supervisor forwards a spawn errno to its parent
+over its IPC channel, and a process that exits nonzero before writing any
+stdout line counts too. This holds for inspection, capabilities, turns,
+native approval turns, session opens and context accounting, but never for
+a run Lucid stopped itself, and a live model list still degrades to none.
+The detail is Lucid's own fact: the path and errno, or the exit code. Other
+unstructured process failures receive a generic operation explanation; raw stderr, configuration contents,
 and native session IDs are not diagnostic details. Text is bounded and
 stripped of terminal controls. The existing same-origin and token boundary
 protects the API.

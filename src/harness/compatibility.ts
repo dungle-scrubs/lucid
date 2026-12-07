@@ -104,6 +104,68 @@ export function selectionProblem(
   };
 }
 
+/** An errno code as reported by a failed spawn, or "unknown". Never free text. */
+export function errnoCode(value: unknown): string {
+  return typeof value === "string" && /^E[A-Z0-9]{1,31}$/.test(value) ? value : "unknown";
+}
+
+/** HCN did not start. Built from Lucid's own facts (path, errno, exit code);
+ * raw stderr never becomes a detail. */
+export function launchProblem(
+  installation: HcnInstallation = unknownInstallation,
+  detail: string,
+  origin: CompatibilityDiagnostic["origin"] = "execution-check",
+  choice?: { readonly harness: string; readonly model?: string },
+): CompatibilityDiagnostic {
+  return {
+    v: 1,
+    code: "hcn-launch-failed",
+    harness: choice ? { name: safeFact(choice.harness), path: null } : null,
+    hcn: safeInstallation(installation),
+    message: `${observationPrefix(origin)}, ${safeFact(detail) ?? "HCN could not start"}.`,
+    observedAt: new Date().toISOString(),
+    operation: choice ? operationLabel(choice) : "starting HCN",
+    origin,
+    remedy:
+      "Check that the HCN executable and the Node that runs it exist and can run (Node can be set with node_path in the Lucid configuration file or LUCID_NODE). Running the HCN command in a terminal shows its own error. Then try again.",
+    scope: "runtime",
+    severity: "error",
+  };
+}
+
+/** Classify a finished HCN process whose run Lucid did not stop itself.
+ * A reported spawn error, or a nonzero exit with no stdout line, means HCN
+ * never ran; anything HCN printed is left to the caller's own rules. */
+export async function launchFailure(
+  outcome: {
+    readonly spawnError: Promise<string | null> | undefined;
+    readonly wroteStdout: boolean;
+    readonly code: number | null;
+  },
+  installation: HcnInstallation | undefined,
+  origin?: CompatibilityDiagnostic["origin"],
+  choice?: { readonly harness: string; readonly model?: string },
+): Promise<CompatibilityDiagnostic | undefined> {
+  const spawnError = await outcome.spawnError;
+  if (spawnError !== null && spawnError !== undefined) {
+    const target = installation?.interpreter?.path ?? installation?.path ?? "the HCN executable";
+    return launchProblem(
+      installation,
+      `HCN could not start: ${target} could not be executed (${errnoCode(spawnError)})`,
+      origin,
+      choice,
+    );
+  }
+  if (!outcome.wroteStdout && outcome.code !== null && outcome.code !== 0)
+    return launchProblem(
+      installation,
+      `HCN exited with code ${outcome.code} before writing any output`,
+      origin,
+      choice,
+    );
+  return undefined;
+}
+
 export function failureDiagnostic(error: unknown): CompatibilityDiagnostic | undefined {
   return error instanceof CompatibilityError ? error.diagnostic : undefined;
 }

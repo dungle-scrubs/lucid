@@ -351,6 +351,8 @@ export type ContextCount =
       readonly issue?: string;
       readonly reason: ContextCountFailure;
       readonly status: "unavailable";
+      /** Present when HCN itself could not start. */
+      readonly diagnostic?: CompatibilityDiagnostic;
     };
 
 /** hcn refused the invocation itself (exit 2). Not retryable by re-running:

@@ -279,6 +279,28 @@ test("split control records keep one reader and cannot start a second terminal",
   expect(f.calls).toHaveLength(1);
 });
 
+test("a launch Lucid refused before spawning is not attempted, not uncertain", async () => {
+  const { launchProblem } = await import("../../src/harness/compatibility.js");
+  const { HarnessSpawnError } = await import("../../src/harness/runner.js");
+  const runner = createHcnRunner({
+    bin: "/fake/hcn",
+    spawn: () => {
+      throw new Error("Wrong transport");
+    },
+    spawnInteractive: () => {
+      const diagnostic = launchProblem(undefined, "no Node to run HCN");
+      throw new HarnessSpawnError(diagnostic.message, diagnostic);
+    },
+  });
+  const handle = runner.openInteractive?.(setup().options);
+  if (!handle) throw new Error("Missing interactive transport");
+  expect(await Array.fromAsync(handle.control)).toEqual([]);
+  expect(await handle.settled).toMatchObject({
+    kind: "refused",
+    evidence: "dispatch-not-called",
+  });
+});
+
 test("a synchronous terminal spawn exception retains possible creation", async () => {
   let calls = 0;
   const runner = createHcnRunner({

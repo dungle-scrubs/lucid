@@ -56,5 +56,6 @@ test("interpreter diagnostics parse, and diagnostics stored before them stay val
   expect(
     parseCompatibilityDiagnostic({ ...old, hcn: { ...old.hcn, interpreter: "node" } }),
   ).toBeUndefined();
-  expect(parseCompatibilityDiagnostic({ ...old, code: "hcn-launch-failed" })).toBeUndefined();
+  expect(parseCompatibilityDiagnostic({ ...old, code: "hcn-launch-failed" })).toBeDefined();
+  expect(parseCompatibilityDiagnostic({ ...old, code: "not-a-code" })).toBeUndefined();
 });

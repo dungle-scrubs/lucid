@@ -9,6 +9,7 @@ import { type ConfigLocation, readNodePath } from "../config/user-config.js";
 import type { InterpreterSource } from "../protocol/compatibility.js";
 import {
   type CompatibilityDiagnostic,
+  errnoCode,
   type HcnInstallation,
   safeFact,
   safeInstallation,
@@ -210,9 +211,15 @@ const decodedOutput = (stream: NodeJS.ReadableStream | null): AsyncIterable<stri
   async *[Symbol.asyncIterator]() {
     if (stream === null) return;
     const decoder = new TextDecoder("utf-8", { fatal: true });
-    for await (const chunk of stream) {
-      const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
-      if (text) yield text;
+    try {
+      for await (const chunk of stream) {
+        const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+        if (text) yield text;
+      }
+    } catch (cause) {
+      // A child that failed to spawn has its pipes destroyed without an end.
+      // That is the end of its output; the spawn error says why.
+      if ((cause as NodeJS.ErrnoException).code !== "ERR_STREAM_PREMATURE_CLOSE") throw cause;
     }
     const tail = decoder.decode();
     if (tail) yield tail;
@@ -242,6 +249,15 @@ const spawnHcn = (
   } catch (cause) {
     throw new HarnessSpawnError(cause);
   }
+  const launch = Promise.withResolvers<string | null>();
+  // Registered before "ready" so a supervisor's report cannot be missed.
+  if (supervised)
+    child.on("message", (message: unknown) => {
+      if (typeof message === "object" && message !== null && "spawnError" in message)
+        launch.resolve(errnoCode(message.spawnError));
+    });
+  child.once("error", (cause) => launch.resolve(errnoCode((cause as NodeJS.ErrnoException).code)));
+  child.once("close", () => launch.resolve(null));
   if (supervised) {
     child.send("ready", () => {});
   }
@@ -250,6 +266,7 @@ const spawnHcn = (
   });
   return {
     inputError,
+    spawnError: launch.promise,
     stdout: decodedOutput(child.stdout),
     stderr: decodedOutput(child.stderr),
     exited: new Promise<number | null>((res) => {
