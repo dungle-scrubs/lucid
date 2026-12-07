@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DispatchDeps } from "../../src/cli/dispatch.js";
@@ -272,6 +272,50 @@ test("the parent must be the captured Pi runtime", async () => {
       }),
     ).toMatchObject({ kind: "refused", reason: "native-context-unverified" });
     expect(existsSync(join(root, ".registrations"))).toBe(false);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("a failed Pi registration leaves a note that explains later refusals", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-pi-hook-note-"));
+  try {
+    // The caller's own identity is unreadable, so registration cannot
+    // corroborate the verified parent and fails with owner-unknown.
+    const failed = await run(
+      root,
+      "session-start",
+      { ...capture("session-start"), workingDirectory: root },
+      {
+        probe: (pid: number) => (pid === process.pid ? null : deps().probe(pid)),
+      },
+    );
+    expect(failed).toMatchObject({ kind: "refused", reason: "owner-unknown", v: 1 });
+    const [noteName] = readdirSync(join(root, ".registrations", "failures"));
+    if (!noteName) throw new Error("Missing failure note");
+    expect(
+      JSON.parse(readFileSync(join(root, ".registrations", "failures", noteName), "utf8")),
+    ).toMatchObject({
+      interface: "pi-cli",
+      nativeSessionId: SESSION,
+      owner: { pid: PI_PID },
+      reason: "owner-unknown",
+    });
+    // A settled helper stays silent, exactly as on registration-missing.
+    expect(await run(root, "settled", capture("settled"))).toEqual({
+      kind: "listener",
+      result: { kind: "skipped" },
+      v: 1,
+    });
+    // A command from that session reads the note and reports the failed start.
+    expect(
+      withNativeRegistration(
+        root,
+        undefined,
+        () => "unexpected",
+        piSessionAuthority(SESSION, deps().probe),
+      ),
+    ).toMatchObject({ ok: false, reason: "registration-failed" });
   } finally {
     rmSync(root, { force: true, recursive: true });
   }

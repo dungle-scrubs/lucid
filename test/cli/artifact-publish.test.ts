@@ -5,10 +5,15 @@ import { join } from "node:path";
 import { publishArtifact } from "../../src/cli/artifact-publish.js";
 import { dispatch } from "../../src/cli/dispatch.js";
 import { conversations } from "../../src/cli/record-addressing.js";
+import { readProcessOwner } from "../../src/process-owner.js";
 import { readConnection } from "../../src/store/connection-view.js";
 import { openWriter } from "../../src/store/conversation-host.js";
 import { managedCandidates } from "../../src/store/managed-readiness.js";
-import { registerNativeSession } from "../../src/store/native-registration.js";
+import {
+  recordRegistrationFailure,
+  registerNativeSession,
+  registrationFailureMessage,
+} from "../../src/store/native-registration.js";
 import { createConversationRecord } from "../../src/store/store.js";
 
 test("publication remains readable and retries the same record when connection needs setup", async () => {
@@ -332,6 +337,88 @@ test("a publication with no registration falls back: saved feedback becomes mana
     );
     expect(again.connection).toMatchObject({ state: "headless-fallback" });
     expect(readConnection(dir).savedPreference).toMatchObject({ harness: "pi", model: "glm-5.3" });
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("a publication from a session whose registration failed records a retryable failure, not a fallback", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-publication-failed-start-"));
+  try {
+    recordRegistrationFailure(root, {
+      diagnostic: "hcn-interpreter-missing",
+      interface: "codex-cli",
+      message: "The Codex native process could not be verified.",
+      nativeSessionId: "native-author",
+      reason: "owner-unknown",
+      time: Date.now(),
+    });
+    const authority = {
+      callerOwns: () => undefined,
+      ownerPresence: () => true,
+      callerSession: { interface: "codex-cli" as const, nativeSessionId: "native-author" },
+    };
+    const first = await publishArtifact(
+      {
+        artifact: {
+          artifactId: "flow",
+          bytes:
+            '<html><head><meta name="lucid-theme" content="adaptive"></head><body><h1>Failed start</h1></body></html>',
+          contentType: "text/html",
+          version: 1,
+        },
+        creationId: "failed-start",
+        serverUrl: "http://127.0.0.1:17454",
+        workingDirectory: root,
+      },
+      root,
+      authority,
+    );
+    expect(first.connection).toMatchObject({
+      persistence: "saved",
+      reason: "registration-failed",
+      state: "setup-required",
+    });
+    expect(first.connection.message).toBe(
+      registrationFailureMessage("codex-cli", "The Codex native process could not be verified."),
+    );
+    const dir = conversations(root).dirFor(first.conversationId);
+    expect(readConnection(dir)).toMatchObject({
+      nativeConnectionRequired: true,
+      reason: "registration-failed",
+      state: "setup-required",
+    });
+    // The record stays retryable: once the session registers, a binding is admitted.
+    const owner = readProcessOwner(process.pid);
+    if (!owner) throw new Error("Test process identity unavailable");
+    const registered = registerNativeSession(
+      root,
+      {
+        harness: "codex",
+        interface: "codex-cli",
+        nativeSessionId: "native-author",
+        owner,
+        workingDirectory: root,
+      },
+      { callerOwns: () => true, ownerPresence: () => true },
+    );
+    expect(registered.ok).toBe(true);
+    const host = openWriter(dir, {
+      connectionAuthority: () => (registered.ok ? registered.registration : undefined),
+      ownerPresence: () => true,
+    });
+    try {
+      expect(
+        host.writeConnection({
+          actionId: crypto.randomUUID(),
+          binding: registered.ok ? registered.registration : undefined,
+          kind: "bound",
+        }).verdict,
+      ).toBe("accepted");
+    } finally {
+      host.close();
+    }
+    expect(readConnection(dir).state).not.toBe("headless-fallback");
   } finally {
     rmSync(root, { force: true, recursive: true });
   }

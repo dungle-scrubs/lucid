@@ -55,6 +55,8 @@ test("every other failure reason, and no failure at all, keeps the hold", () => 
     "native-identity-conflict",
     "invalid-registration",
     "registration-busy",
+    // RFC 36: a failed start is retryable, never a fallback trigger.
+    "registration-failed",
   ]) {
     const host = openWriter(record());
     try {

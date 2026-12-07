@@ -211,6 +211,9 @@ export const dispatch = async (
       signal: deps.signal ?? new AbortController().signal,
     });
     if (result.kind === "offered") (deps.onOutput ?? console.log)(result.payload);
+    // RFC 36: a failed SessionStart registration is visible in the session.
+    if (result.kind === "notice")
+      (deps.onOutput ?? console.log)(JSON.stringify({ systemMessage: result.message }));
     if (result.kind === "held")
       (deps.onStderr ?? ((line: string) => process.stderr.write(line)))(
         `${result.reason}: ${result.message}\n`,

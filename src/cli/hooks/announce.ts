@@ -53,19 +53,22 @@ export const announce = async (stdin: string): Promise<AnnounceResult> => {
   if (input === null)
     return { ok: false, code: "hook-resolution-failed", message: "Invalid SessionStart payload" };
   const owner = await nativeOwner("claude");
+  // RFC 36: only a corroborated ancestor names the owner; a diagnostic is
+  // carried by the registration hooks, which this attach path does not use.
+  const corroborated = owner.ok ? owner.owner : undefined;
 
   // Append attach (+ identity) via the store's lock-wrapped transaction.
   try {
     const host = openWriter(recordDir, { presence: () => true });
     const frame = {
       kind: "attach" as const,
-      ...announcementIntent(input.source, input.sessionId, owner),
+      ...announcementIntent(input.source, input.sessionId, corroborated),
       conversationId,
       secret,
       profile: "interactive" as const,
       version: 1,
       harness: "claude" as const,
-      ...(owner === undefined ? {} : { owner }),
+      ...(corroborated === undefined ? {} : { owner: corroborated }),
     };
     const { encodeFrame } = await import("../../protocol/index.js");
     try {

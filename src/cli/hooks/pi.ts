@@ -13,6 +13,7 @@ import {
 } from "../../store/native-proposals.js";
 import {
   nativeRegistrationAuthority,
+  recordRegistrationFailure,
   registerNativeSession,
   removeNativeRegistration,
   withNativeRegistration,
@@ -340,6 +341,16 @@ export async function runPiHook(
         d.probe,
       ),
     );
+    if (!result.ok)
+      // RFC 36: a registration that was attempted and failed leaves a note.
+      recordRegistrationFailure(records.rootDir, {
+        interface: "pi-cli",
+        nativeSessionId: capture.nativeSessionId,
+        owner,
+        reason: result.reason,
+        message: result.message,
+        time: d.now(),
+      });
     return result.ok
       ? {
           generation: result.registration.generation,
@@ -373,9 +384,10 @@ export async function runPiHook(
       authority,
     );
     // A session Lucid no longer knows is not this helper's to report: ordinary
-    // turns stay silent, as the Claude Stop branch does.
+    // turns stay silent, as the Claude Stop branch does, including when the
+    // session's registration failed when it started (RFC 36).
     if (!current.ok)
-      return current.reason === "registration-missing"
+      return current.reason === "registration-missing" || current.reason === "registration-failed"
         ? { kind: "listener", result: { kind: "skipped" }, v: 1 }
         : refused(current.reason, current.message);
     if (!sameProcessOwner(current.value.owner, owner))

@@ -1,3 +1,6 @@
+import type { CompatibilityDiagnostic } from "../../harness/compatibility.js";
+import { diagnosticMessage } from "../../harness/compatibility.js";
+import type { NativeOwnerResult } from "../../harness/native-owner.js";
 import { nativeOwner } from "../../harness/native-owner.js";
 import type { NativeListenerResult } from "../../modes/native-listener.js";
 import type { NativeBinding } from "../../protocol/connection.js";
@@ -16,7 +19,9 @@ import type {
 } from "../../store/native-registration.js";
 import {
   nativeRegistrationAuthority,
+  recordRegistrationFailure,
   registerNativeSession,
+  registrationFailureMessage,
   withNativeRegistration,
 } from "../../store/native-registration.js";
 import { refusePublicationConnection } from "../artifact-publish.js";
@@ -34,7 +39,8 @@ import { commitOperation } from "./native-commit.js";
 export interface ClaudeHookDeps {
   /** Claude Code's consecutive Stop-continuation cap; 0 disables it. */
   readonly blockCap: number;
-  readonly owner: () => Promise<ProcessOwner | undefined>;
+  /** RFC 36: the inspection result, including why HCN could not run. */
+  readonly owner: () => Promise<NativeOwnerResult>;
   readonly role: string | undefined;
 }
 
@@ -107,17 +113,30 @@ export async function captureClaudeAuthor(
         "This Claude Code SessionStart source is unsupported. Start or resume the session before connecting Lucid.",
     };
   let owner: ProcessOwner | undefined;
+  let diagnostic: CompatibilityDiagnostic | undefined;
   try {
-    owner = await deps.owner();
+    const inspected = await deps.owner();
+    if (inspected.ok) owner = inspected.owner;
+    else diagnostic = inspected.diagnostic;
   } catch {
     // A failed native inspection cannot establish process ownership.
   }
-  if (!owner)
-    return {
-      ok: false,
+  if (!owner) {
+    // RFC 36: when HCN could not run, its own diagnostic names the cause.
+    const message =
+      diagnostic === undefined
+        ? "The Claude Code native process could not be verified."
+        : `The Claude Code native process could not be verified. ${diagnosticMessage(diagnostic)}`;
+    recordRegistrationFailure(root, {
+      interface: "claude-cli",
+      nativeSessionId: input.session_id,
       reason: "owner-unknown",
-      message: "The Claude Code native process could not be verified.",
-    };
+      ...(diagnostic === undefined ? {} : { diagnostic: diagnostic.code }),
+      message,
+      time: Date.now(),
+    });
+    return { ok: false, reason: "owner-unknown", message };
+  }
   const capture = {
     harness: "claude" as const,
     interface: "claude-cli" as const,
@@ -125,7 +144,7 @@ export async function captureClaudeAuthor(
     owner,
     workingDirectory: input.cwd,
   };
-  return registerNativeSession(
+  const registration = registerNativeSession(
     root,
     capture,
     nativeRegistrationAuthority(
@@ -137,6 +156,17 @@ export async function captureClaudeAuthor(
         sameProcessOwner(candidate.owner, capture.owner),
     ),
   );
+  if (!registration.ok)
+    // RFC 36: a registration that was attempted and failed leaves a note.
+    recordRegistrationFailure(root, {
+      interface: "claude-cli",
+      nativeSessionId: input.session_id,
+      owner,
+      reason: registration.reason,
+      message: registration.message,
+      time: Date.now(),
+    });
+  return registration;
 }
 
 export type ClaudeHookResult =
@@ -238,8 +268,16 @@ export async function runClaudeHook(
   }
   const captured = await captureClaudeAuthor(records.rootDir, payload, deps);
   if (!captured.ok) {
-    // Lucid is not configured for this session: ordinary turns stay silent.
-    if (captured.reason === "registration-missing") return { kind: "skipped" };
+    // Lucid is not configured for this session: ordinary turns stay silent,
+    // including when the session's registration failed when it started.
+    if (captured.reason === "registration-missing" || captured.reason === "registration-failed")
+      return { kind: "skipped" };
+    // RFC 36: a failed SessionStart registration is visible in the session.
+    if (input.hook_event_name === "SessionStart")
+      return {
+        kind: "notice",
+        message: registrationFailureMessage("claude-cli", captured.message),
+      };
     return { kind: "held", message: captured.message, reason: captured.reason };
   }
   if ("skipped" in captured || input.hook_event_name === "SessionStart") return { kind: "skipped" };

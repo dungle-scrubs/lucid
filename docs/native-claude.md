@@ -31,6 +31,16 @@ accepted. A new session, or `/clear` in an open one, runs SessionStart and
 registers it. Setup alone does not mean the session is listening. See
 [Claude Code hooks](https://code.claude.com/docs/en/hooks).
 
+When SessionStart cannot register the session - for example when no Node
+is found to run the harness inspection - the hook exits 0 and shows a
+`systemMessage` in the session naming the cause, and records a private
+failure note under the record root. Ordinary turns stay silent. A later
+`artifact publish` from that session reports `registration-failed` with the
+recorded cause and recovery advice, so the record stays retryable: fix the
+named problem (Node can be set with `node_path` in the Lucid configuration
+file or `LUCID_NODE`) and publish again, or start a new session or run
+`/clear` to re-register.
+
 ## Why commands finish in a hook
 
 Claude Code runs a subagent's Bash commands with the parent's session ID

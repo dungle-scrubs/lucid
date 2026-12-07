@@ -13,6 +13,11 @@ interface PiContext {
   readonly cwd: string;
   readonly mode: string;
   readonly sessionManager: PiSessionManager;
+  /** RFC 36: how the extension surfaces a refused registration at session start. */
+  readonly ui?: PiUi;
+}
+interface PiUi {
+  notify?: (message: string, level: "info" | "warning" | "error") => void;
 }
 type PiInputResult = { readonly action: "continue" | "handled" } | undefined;
 interface PiToolResultEvent {
@@ -404,7 +409,10 @@ export function lucidPiExtension(
         if (reason === "new" || reason === "resume" || reason === "fork" || reason === "reload")
           await cancelSettled();
         // Registration failure is the helper's to report; the session still runs.
-        await runHelper("session-start", capture("session-start", ctx));
+        const result = await runHelper("session-start", capture("session-start", ctx));
+        // RFC 36: a refused registration is visible where the person is looking.
+        if (result !== undefined && result.kind === "refused" && typeof result.message === "string")
+          ctx.ui?.notify?.(result.message, "warning");
         return;
       }
       role = "none";

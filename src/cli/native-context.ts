@@ -1,3 +1,5 @@
+import { readProcessOwner } from "../process-owner.js";
+import { isWireId } from "../protocol/frames.js";
 import type { RegistrationAuthority } from "../store/native-registration.js";
 import { nativeRegistrationAuthority } from "../store/native-registration.js";
 import { HEADLESS_NATIVE_ROLE, NATIVE_ROLE_ENV } from "./invocation.js";
@@ -17,14 +19,27 @@ export function nativeCommandAuthority(
     role: process.env[NATIVE_ROLE_ENV],
   },
 ): RegistrationAuthority {
-  return nativeRegistrationAuthority((capture) => {
-    if (context.role !== undefined)
-      return context.role === HEADLESS_NATIVE_ROLE ? false : undefined;
-    if (capture.interface !== "codex-cli" || capture.harness !== "codex") return undefined;
-    if (!context.codexSessionId || !context.codexThreadId) return undefined;
-    return (
-      context.codexSessionId === capture.nativeSessionId &&
-      context.codexThreadId === capture.nativeSessionId
-    );
-  });
+  // RFC 36: only a parent-eligible Codex caller names the failure note it may
+  // read on the refusal path; a subagent thread ID differs from its session.
+  const session =
+    context.role === undefined &&
+    context.codexSessionId !== undefined &&
+    context.codexSessionId === context.codexThreadId &&
+    isWireId(context.codexSessionId)
+      ? { interface: "codex-cli" as const, nativeSessionId: context.codexSessionId }
+      : undefined;
+  return nativeRegistrationAuthority(
+    (capture) => {
+      if (context.role !== undefined)
+        return context.role === HEADLESS_NATIVE_ROLE ? false : undefined;
+      if (capture.interface !== "codex-cli" || capture.harness !== "codex") return undefined;
+      if (!context.codexSessionId || !context.codexThreadId) return undefined;
+      return (
+        context.codexSessionId === capture.nativeSessionId &&
+        context.codexThreadId === capture.nativeSessionId
+      );
+    },
+    readProcessOwner,
+    session,
+  );
 }

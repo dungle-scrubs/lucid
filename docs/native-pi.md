@@ -37,6 +37,15 @@ browser feedback if listening was requested, delivering a note into the
 session as a follow-up message. Typing in Pi cancels that wait; the note
 stays saved and needs another explicit `resume-listen`.
 
+When registration is refused at session start, the session shows the
+refusal as a warning notification, and Lucid records a private failure note
+under the record root. A later publication from that session reports
+`registration-failed` with the recorded cause and recovery advice, so the
+record stays retryable: fix the named problem and publish again, or start a
+new Pi session to re-register. Because this notice is new in the extension,
+re-run `lucid connection setup --interface pi-cli` after upgrading Lucid:
+the extension file is named for its content, so its path changes.
+
 In Pi, `artifact publish`, `connection resume-listen`, `connection receipt`
 and `connection respond` only propose: each saves a request and prints a
 `lucid-pi-proposal:` line. The extension commits the request when the Bash

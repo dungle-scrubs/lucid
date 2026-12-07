@@ -33,7 +33,8 @@ export function piCommandSession(
 
 /** Callback authority for a Pi session: caller ancestry reaches the registered owner and
  * the callback names the registered session. Hooks alone may use it; tool commands may not.
- * A hook passes its own process probe so the parent check and this authority read one view. */
+ * A hook passes its own process probe so the parent check and this authority read one view.
+ * RFC 36: the session also names the failure note this authority may read on the refusal path. */
 export function piSessionAuthority(
   nativeSessionId: string,
   probe: (pid: number) => ReturnType<typeof readProcessOwner> = readProcessOwner,
@@ -44,6 +45,7 @@ export function piSessionAuthority(
       candidate.interface === "pi-cli" &&
       candidate.nativeSessionId === nativeSessionId,
     probe,
+    { interface: "pi-cli", nativeSessionId },
   );
 }
 

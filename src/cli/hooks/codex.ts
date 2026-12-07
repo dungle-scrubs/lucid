@@ -1,3 +1,6 @@
+import type { CompatibilityDiagnostic } from "../../harness/compatibility.js";
+import { diagnosticMessage } from "../../harness/compatibility.js";
+import type { NativeOwnerResult } from "../../harness/native-owner.js";
 import { nativeOwner } from "../../harness/native-owner.js";
 import type { NativeListenerResult } from "../../modes/native-listener.js";
 import type { NativeBinding } from "../../protocol/connection.js";
@@ -10,7 +13,9 @@ import type {
 } from "../../store/native-registration.js";
 import {
   nativeRegistrationAuthority,
+  recordRegistrationFailure,
   registerNativeSession,
+  registrationFailureMessage,
   withNativeRegistration,
 } from "../../store/native-registration.js";
 import { NATIVE_ROLE_ENV } from "../invocation.js";
@@ -19,7 +24,8 @@ import { interruptNativeListening, listenAtNativeStop } from "../native-lifecycl
 import type { Conversations } from "../record-addressing.js";
 
 export interface CodexHookDeps {
-  readonly owner: () => Promise<ProcessOwner | undefined>;
+  /** RFC 36: the inspection result, including why HCN could not run. */
+  readonly owner: () => Promise<NativeOwnerResult>;
   readonly role: string | undefined;
 }
 
@@ -74,17 +80,31 @@ export async function captureCodexAuthor(
       message: "The Codex callback has no session identity or working folder.",
     };
   let owner: ProcessOwner | undefined;
+  let diagnostic: CompatibilityDiagnostic | undefined;
   try {
-    owner = await deps.owner();
+    const inspected = await deps.owner();
+    if (inspected.ok) owner = inspected.owner;
+    else diagnostic = inspected.diagnostic;
   } catch {
     // A failed native inspection cannot establish process ownership.
   }
-  if (!owner)
-    return {
-      ok: false,
-      reason: "owner-unknown",
-      message: "The Codex native process could not be verified.",
-    };
+  if (!owner) {
+    // RFC 36: when HCN could not run, its own diagnostic names the cause.
+    const message =
+      diagnostic === undefined
+        ? "The Codex native process could not be verified."
+        : `The Codex native process could not be verified. ${diagnosticMessage(diagnostic)}`;
+    if (input.hook_event_name === "SessionStart")
+      recordRegistrationFailure(root, {
+        interface: "codex-cli",
+        nativeSessionId: input.session_id,
+        reason: "owner-unknown",
+        ...(diagnostic === undefined ? {} : { diagnostic: diagnostic.code }),
+        message,
+        time: Date.now(),
+      });
+    return { ok: false, reason: "owner-unknown", message };
+  }
   const capture = {
     harness: "codex" as const,
     interface: "codex-cli" as const,
@@ -93,8 +113,20 @@ export async function captureCodexAuthor(
     workingDirectory: input.cwd,
   };
   const authority = codexCallbackAuthority(capture);
-  if (input.hook_event_name === "SessionStart")
-    return registerNativeSession(root, capture, authority);
+  if (input.hook_event_name === "SessionStart") {
+    const registration = registerNativeSession(root, capture, authority);
+    if (!registration.ok)
+      // RFC 36: a registration that was attempted and failed leaves a note.
+      recordRegistrationFailure(root, {
+        interface: "codex-cli",
+        nativeSessionId: input.session_id,
+        owner,
+        reason: registration.reason,
+        message: registration.message,
+        time: Date.now(),
+      });
+    return registration;
+  }
   const current = withNativeRegistration(
     root,
     undefined,
@@ -125,9 +157,21 @@ export async function runCodexHook(
   records: Conversations,
   payload: unknown,
   options: CodexHookOptions,
-): Promise<NativeListenerResult | { readonly kind: "skipped" }> {
+): Promise<
+  | NativeListenerResult
+  | { readonly kind: "skipped" }
+  | { readonly kind: "notice"; readonly message: string }
+> {
   const captured = await captureCodexAuthor(records.rootDir, payload, options.native);
-  if (!captured.ok) return { kind: "held", message: captured.message, reason: captured.reason };
+  if (!captured.ok) {
+    // RFC 36: a failed SessionStart registration is visible in the session.
+    if ((payload as Record<string, unknown>).hook_event_name === "SessionStart")
+      return {
+        kind: "notice",
+        message: registrationFailureMessage("codex-cli", captured.message),
+      };
+    return { kind: "held", message: captured.message, reason: captured.reason };
+  }
   if (
     "skipped" in captured ||
     (payload as Record<string, unknown>).hook_event_name === "SessionStart"
