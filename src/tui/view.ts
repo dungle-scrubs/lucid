@@ -148,6 +148,7 @@ const eventText = (event: Record<string, unknown>): string => {
   if ((kind === EventKind.error || kind === EventKind.limit) && typeof event.message === "string")
     return `${kind === EventKind.error ? "✗" : "!"} ${event.message}`;
   if (kind === EventKind.progress && typeof event.label === "string") return `… ${event.label}`;
+  if (kind === EventKind.warning && typeof event.message === "string") return `! ${event.message}`;
   if (kind === EventKind.toolResult) {
     // Only a failed call is shown; a result that worked is already visible
     // in what the agent did next, and dumping payloads buries the chat.

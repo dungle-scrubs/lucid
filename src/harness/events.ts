@@ -70,6 +70,7 @@ export type HarnessEvent =
       /** Set on a subagent's own step: the Agent call that made it. */
       readonly parentCallId?: string;
     }
+  | { readonly kind: typeof EventKind.warning; readonly message: string }
   | {
       readonly kind: typeof EventKind.background;
       /** The harness's own job id. */

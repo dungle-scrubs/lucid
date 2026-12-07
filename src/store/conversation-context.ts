@@ -137,7 +137,9 @@ const eventEntry = (row: TranscriptEvent): ContextEntry | null => {
     e.kind === EventKind.usage ||
     // The harness reporting on its own jobs. What the job did reaches the
     // context through its tool calls and results; the status does not.
-    e.kind === EventKind.background
+    e.kind === EventKind.background ||
+    // hcn's notice about the stream itself, for the person reading.
+    e.kind === EventKind.warning
   )
     return null;
   throw new ContextPreparationError(

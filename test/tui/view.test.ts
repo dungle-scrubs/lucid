@@ -338,9 +338,9 @@ test("a background job report is bookkeeping, not chat", () => {
   const r = rig();
   r.send(attach({ conversationId: "conv-1", secret: r.secret }));
   const events = [
-    { kind: "background", id: "job-1", job: { type: "shell" }, state: "started" },
+    { kind: "background", id: "job-1", job: "shell", state: "running" },
     { kind: "message", role: "assistant", text: "Started the build." },
-    { kind: "background", id: "job-1", job: { type: "shell" }, state: "completed" },
+    { kind: "background", id: "job-1", job: "shell", state: "completed" },
   ];
   events.forEach((e, index) => {
     r.send(event({ epoch: 1, n: index + 1, turnId: "t-1", event: e }));
@@ -352,6 +352,28 @@ test("a background job report is bookkeeping, not chat", () => {
     draft: "",
   });
   expect(view.lines.map((line) => line.text).join("\n")).not.toContain("[background]");
+});
+
+test("an hcn warning is shown as a notice, not a bare kind", () => {
+  const r = rig();
+  r.send(attach({ conversationId: "conv-1", secret: r.secret }));
+  r.send(
+    event({
+      epoch: 1,
+      n: 1,
+      turnId: "t-1",
+      event: { kind: "warning", message: "stdout line over the limit; the turn recovered" },
+    }),
+  );
+  const view = buildView({
+    transcript: r.host.transcript(),
+    status: r.host.status(),
+    rung: "",
+    draft: "",
+  });
+  expect(view.lines.map((line) => line.text)).toEqual([
+    "! stdout line over the limit; the turn recovered",
+  ]);
 });
 
 test("historical HCN refusal prose is replaced at presentation without rewriting the transcript", () => {

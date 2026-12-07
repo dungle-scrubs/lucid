@@ -311,11 +311,11 @@ test("hcn 0.10 subagent steps, shell exit codes and background jobs prepare cont
   const context = projectConversationContext({
     artifacts: [],
     from: 0,
-    through: 5,
+    through: 6,
     pendingInputId: "next",
     transcript: {
       aborted: [],
-      inputs: [{ id: "next", seq: 4, mode: "queue", status: "outstanding", text: "Continue" }],
+      inputs: [{ id: "next", seq: 5, mode: "queue", status: "outstanding", text: "Continue" }],
       events: [
         {
           seq: 1,
@@ -343,13 +343,19 @@ test("hcn 0.10 subagent steps, shell exit codes and background jobs prepare cont
           },
         },
         {
+          seq: 4,
+          epoch: 1,
+          turnId: "previous",
+          event: { kind: "warning", message: "stdout line over the limit; the turn recovered" },
+        },
+        {
           seq: 3,
           epoch: 1,
           turnId: "previous",
           event: {
             kind: "background",
             id: "job-1",
-            job: { type: "agent" },
+            job: "agent",
             state: "completed",
             callId: "agent-1",
           },
@@ -357,8 +363,9 @@ test("hcn 0.10 subagent steps, shell exit codes and background jobs prepare cont
       ],
     },
   });
-  // A background observation is the harness reporting on its own jobs, not
-  // something the agent said or was told: it projects to nothing.
+  // A background observation is the harness reporting on its own jobs, and a
+  // warning is hcn reporting on the stream. Neither is something the agent
+  // said or was told: both project to nothing.
   expect(context.history.map((entry) => entry.id)).toEqual(["event:1", "event:2"]);
   expect(JSON.parse(context.history[0]?.text ?? "")).toEqual({
     name: "Bash",

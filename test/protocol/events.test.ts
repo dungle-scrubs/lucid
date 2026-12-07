@@ -59,6 +59,8 @@ describe("background jobs (hcn 0.9.19)", () => {
   test("lossless: a job's start or end nobody recorded cannot be rebuilt", () => {
     expect(classOfEventKind(EventKind.background)).toBe("lossless");
     expect(LOSSLESS_KINDS).toContain(EventKind.background);
+    expect(classOfEventKind(EventKind.warning)).toBe("lossless");
+    expect(LOSSLESS_KINDS).toContain(EventKind.warning);
   });
 });
 

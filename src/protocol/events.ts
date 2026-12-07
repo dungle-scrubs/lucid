@@ -75,6 +75,10 @@ export const EventKind = {
    * arrive between turns. Lossless - a job's start or end nobody recorded
    * cannot be rebuilt from anything else on the stream. */
   background: "background",
+  /** hcn's own notice about the stream, such as an over-long output line
+   * the turn recovered from, or a resume it could not verify. Lossless - a
+   * notice nobody sees hides why a turn looked odd. */
+  warning: "warning",
   done: "done",
 } as const;
 
@@ -101,6 +105,7 @@ export const EVENT_CLASS = {
   tool: "lossless",
   "tool-result": "lossless",
   usage: "lossless",
+  warning: "lossless",
 } as const satisfies Record<HarnessEventKind, EventClass>;
 
 const kindsOf = (eventClass: EventClass): readonly HarnessEventKind[] =>
