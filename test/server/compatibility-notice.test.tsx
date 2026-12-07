@@ -66,3 +66,61 @@ test("compatibility details remain accessible beside a closed panel and polling 
     }
   }
 });
+
+test("an interpreter problem shows which Node was chosen and where it came from", async () => {
+  const dom = new JSDOM("<div id='root'></div>");
+  const prior = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key, value] of Object.entries({
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    prior.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  }
+  const container = dom.window.document.getElementById("root") as HTMLElement;
+  const root = createRoot(container);
+  const base = installationProblem({
+    path: "/checkout/cli.js",
+    source: "node_modules",
+    lookupRoot: null,
+  });
+  try {
+    await React.act(() =>
+      root.render(
+        <CompatibilityNotice
+          diagnostics={[
+            {
+              ...base,
+              code: "hcn-interpreter-invalid",
+              hcn: { ...base.hcn, interpreter: { path: "/opt/node", source: "config" } },
+            },
+          ]}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Node interpreter");
+    expect(container.textContent).toContain("/opt/node (from the node_path setting)");
+    await React.act(() =>
+      root.render(
+        <CompatibilityNotice
+          diagnostics={[
+            {
+              ...base,
+              code: "hcn-interpreter-missing",
+              hcn: { ...base.hcn, interpreter: { path: null, source: null } },
+            },
+          ]}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Node interpreterNot found");
+  } finally {
+    await React.act(() => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of prior) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

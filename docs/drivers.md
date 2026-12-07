@@ -138,6 +138,7 @@ empty, or relative, use `~/.config/lucid/config.toml`:
 ```toml
 version = 1
 records_dir = "~/.lucid/records"
+# node_path = "/absolute/path/to/node"   # optional, see below
 
 [defaults]
 harness = "claude"
@@ -148,12 +149,25 @@ profile = "headless-turn"
 
 These values are also the built-ins. A missing file uses them. Invalid TOML,
 versions, keys, or choices are shown as errors. Paths are literal: only the
-leading `~/` in records_dir expands. No shell or environment interpolation
+leading `~/` in records_dir and node_path expands. No shell or environment interpolation
 runs. Explicit creation dimensions override user defaults, then built-ins.
 A complete explicit bundle can bypass invalid defaults while the configuration
 error remains visible. Defaults are reread for each new creation and never
 rewrite an existing complete selection. Changing the root requires restart;
 an explicit root or LUCID_ROOT continues to override the configured root.
+
+`node_path` names the Node that runs a package-local HCN. Lucid launches
+that HCN as `node <entry>` rather than through its `#!/usr/bin/env node`
+shebang, because processes started outside an interactive shell (a desktop
+app's Claude Code session, the launchd hub) often have no `node` on PATH.
+The interpreter is the first of: `LUCID_NODE` (an absolute path), then
+`node_path` (absolute or a leading `~/`), then `node` on PATH. A set value
+that does not name an executable file fails with `hcn-interpreter-invalid`
+instead of falling through; nothing found fails with
+`hcn-interpreter-missing`. `node_path` is read on its own, so a mistake
+elsewhere in the file never stops HCN. `LUCID_HCN` and a PATH `hcn` are run
+directly and ignore both settings. Lucid checks no Node version; HCN owns
+its engine floor.
 
 `GET /api/defaults` returns selected defaults, inspection choices, configuration
 errors, and whether a root change needs restart. `POST /api/conversations`

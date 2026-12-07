@@ -1,8 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CompatibilityDiagnostic } from "../../protocol/compatibility.js";
+import type { CompatibilityDiagnostic, InterpreterSource } from "../../protocol/compatibility.js";
 
 const empty: readonly CompatibilityDiagnostic[] = [];
+
+/** Plain names for where Lucid found the Node that runs HCN. */
+const interpreterSourceLabel: Record<InterpreterSource, string> = {
+  config: "the node_path setting",
+  env: "the LUCID_NODE environment variable",
+  path: "PATH",
+};
 
 export function useRuntimeCompatibility(
   request: (signal: AbortSignal) => Promise<Response>,
@@ -103,6 +110,18 @@ export function CompatibilityNotice(props: {
                     <>
                       <dt>Lookup folder</dt>
                       <dd>{diagnostic.hcn.lookupRoot}</dd>
+                    </>
+                  ) : null}
+                  {diagnostic.hcn.interpreter ? (
+                    <>
+                      <dt>Node interpreter</dt>
+                      <dd>
+                        {diagnostic.hcn.interpreter.path ??
+                          (diagnostic.hcn.interpreter.source ? "Invalid value" : "Not found")}
+                        {diagnostic.hcn.interpreter.source
+                          ? ` (from ${interpreterSourceLabel[diagnostic.hcn.interpreter.source] ?? diagnostic.hcn.interpreter.source})`
+                          : null}
+                      </dd>
                     </>
                   ) : null}
                   {diagnostic.harness ? (

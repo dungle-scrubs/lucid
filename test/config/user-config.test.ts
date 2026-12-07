@@ -90,3 +90,17 @@ test("hold_minutes defaults, validates, and rejects out of range", () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("node_path is an accepted key, and a wrong one does not break the other settings", () => {
+  const home = mkdtempSync(join(tmpdir(), "lucid-config-"));
+  try {
+    const dir = join(home, ".config/lucid");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "config.toml"), 'version = 1\nnode_path = "relative/node"\n');
+    expect(readUserConfig({ home, xdgConfigHome: "" }).recordsDir).toBe(
+      join(home, ".lucid/records"),
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

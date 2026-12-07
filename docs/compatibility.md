@@ -8,8 +8,13 @@ package updates. The dependency pin is a build input only.
 ## Operation authority
 
 The harness boundary resolves HCN once per process and invokes that path.
-Resolution retains the executable path, lookup source, and lookup folder
-for failure details. Startup does not launch a version probe. A missing
+A package-local HCN is found through its package manifest, never through
+`node_modules/.bin/hcn`, and is launched through a Node interpreter Lucid
+chooses (see `node_path` in [drivers.md](drivers.md)). Resolution retains
+the executable path, lookup source, lookup folder and, for a package-local
+HCN, the interpreter path and its source for failure details. An
+interpreter problem never stops startup: it is listed in the runtime
+diagnostics and raised by the first HCN launch. Startup does not launch a version probe. A missing
 executable or failed operation is reported when inspection or execution
 encounters it, while conversation reads remain available.
 
@@ -38,11 +43,14 @@ cache and existing actions. Neither path makes version-policy decisions.
 
 Defaults and conversation responses retain a `compatibility` list for
 operation failures. New diagnostics have format discriminator `v: 1` and
-codes `inspection-unavailable` or `selection-unsupported`. They contain:
+codes `inspection-unavailable`, `selection-unsupported`,
+`hcn-interpreter-missing` or `hcn-interpreter-invalid`. They contain:
 
 - the affected operation, origin, observation time, scope, and severity;
 - a safe message and advice to check the operation and settings and retry;
 - HCN executable path, lookup source, and lookup folder;
+- for a package-local HCN, the interpreter path and whether it came from
+  `LUCID_NODE`, `node_path` or PATH (shown as "Node interpreter");
 - optional harness name and executable path.
 
 There are no detected, pinned, minimum, or verified-version fields. The

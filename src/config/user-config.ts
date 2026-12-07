@@ -28,10 +28,41 @@ const BUILT_INS: Settings = {
 export const HOLD_MINUTES_DEFAULT = 30;
 export const HOLD_MINUTES_MAX = 480;
 
-export function readUserConfig(location: ConfigLocation = {}): UserConfig {
+/** The configuration file's location, XDG-aware. */
+export function userConfigPath(location: ConfigLocation = {}): string {
   const home = location.home ?? homedir();
   const xdg = location.xdgConfigHome ?? process.env.XDG_CONFIG_HOME;
-  const path = join(xdg && isAbsolute(xdg) ? xdg : join(home, ".config"), "lucid/config.toml");
+  return join(xdg && isAbsolute(xdg) ? xdg : join(home, ".config"), "lucid/config.toml");
+}
+
+/** `node_path` as written, `~/` expanded, or null when unset.
+ *
+ * Read on its own, ignoring every other key, so a mistake elsewhere in the
+ * file never stops Lucid from launching HCN. An unreadable or invalid file
+ * counts as unset here; `readUserConfig` reports it where the other keys are
+ * used. A value that is not a string is returned as-is for the caller to
+ * reject, never dropped. */
+export function readNodePath(location: ConfigLocation = {}): {
+  readonly path: string;
+  readonly value: unknown;
+} {
+  const path = userConfigPath(location);
+  let config: Record<string, unknown>;
+  try {
+    config = Bun.TOML.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  } catch {
+    return { path, value: null };
+  }
+  const raw = config.node_path;
+  if (raw === undefined) return { path, value: null };
+  const home = location.home ?? homedir();
+  const value = typeof raw === "string" && raw.startsWith("~/") ? join(home, raw.slice(2)) : raw;
+  return { path, value };
+}
+
+export function readUserConfig(location: ConfigLocation = {}): UserConfig {
+  const home = location.home ?? homedir();
+  const path = userConfigPath(location);
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -56,7 +87,7 @@ export function readUserConfig(location: ConfigLocation = {}): UserConfig {
   };
   if (config.version !== 1) fail("version must be 1");
   for (const key of Object.keys(config))
-    if (!["version", "records_dir", "defaults", "hold_minutes"].includes(key))
+    if (!["version", "records_dir", "node_path", "defaults", "hold_minutes"].includes(key))
       fail(`unknown field ${key}`);
   const defaults = config.defaults ?? {};
   if (typeof defaults !== "object" || Array.isArray(defaults)) fail("defaults must be a table");
