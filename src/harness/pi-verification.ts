@@ -43,6 +43,7 @@ const CONTROL_KINDS: ReadonlySet<string> = new Set([
   EventKind.error,
   EventKind.failure,
   EventKind.done,
+  EventKind.warning,
 ]);
 export const isAgentEventKind = (kind: string): boolean => !CONTROL_KINDS.has(kind);
 

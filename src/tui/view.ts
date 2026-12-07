@@ -34,7 +34,7 @@ import { compatibilityMessage, parseCompatibilityDiagnostic } from "../protocol/
 import { stripAnnotationBatch } from "../protocol/annotations.js";
 import { stripArtifactBlocks } from "../protocol/artifacts.js";
 import { stripChatReferences } from "../protocol/chat-references.js";
-import { EventKind, type HarnessEventKind } from "../protocol/events.js";
+import { EventKind, type HarnessEventKind, isSubagentEvent } from "../protocol/events.js";
 import type { ChannelStatus } from "../protocol/index.js";
 import type { Transcript, TranscriptInput } from "../store/store.js";
 
@@ -223,7 +223,9 @@ export const buildView = (input: {
   // message - events.ts); once the message exists, suppress that turn's
   // token deltas so the view shows the text once, never concatenated.
   const turnsWithMessage = new Set(
-    events.filter((e) => (e.event.kind as string) === EventKind.message).map((e) => e.turnId),
+    events
+      .filter((e) => (e.event.kind as string) === EventKind.message && !isSubagentEvent(e.event))
+      .map((e) => e.turnId),
   );
 
   const agentLines: ConversationLine[] = events
@@ -235,12 +237,16 @@ export const buildView = (input: {
       kind: "agent",
       seq: e.seq,
       text: eventText(e.event),
+      // A subagent's message is shown with the tool activity of the Agent
+      // call that made it, not as the agent's own reply.
       event:
         e.event.code === "E-COMP-07"
           ? "comparison-held"
-          : typeof (e.event as { kind?: unknown }).kind === "string"
-            ? (e.event as { kind: string }).kind
-            : undefined,
+          : (e.event.kind as string) === EventKind.message && isSubagentEvent(e.event)
+            ? EventKind.tool
+            : typeof (e.event as { kind?: unknown }).kind === "string"
+              ? (e.event as { kind: string }).kind
+              : undefined,
       aborted: abortedTurns.has(e.turnId) && !completed.has(e.turnId),
     }));
 

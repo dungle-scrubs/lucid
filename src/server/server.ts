@@ -53,7 +53,7 @@ import { ownerPresence, terminalPresence } from "../process-owner.js";
 import { detectAnnotationBatch } from "../protocol/annotations.js";
 import { isTextBytes, sniffImageType, withinAttachmentBound } from "../protocol/attachment.js";
 import { detectChatReferences } from "../protocol/chat-references.js";
-import { EventKind } from "../protocol/events.js";
+import { EventKind, isSubagentEvent } from "../protocol/events.js";
 import { executionViews } from "../protocol/execution-view.js";
 import { isWireId, TEXT_MAX } from "../protocol/frames.js";
 import { parseApprovalDecision } from "../protocol/native-approval-codec.js";
@@ -675,6 +675,8 @@ export const startServer = async (opts: ServerOpts = {}): Promise<RunningServer>
           for (const e of snapshot.transcript.events) {
             const text = (e.event as { text?: unknown }).text;
             if (typeof text !== "string" || !text.includes("lucid-references")) continue;
+            // A subagent's message never speaks for the agent's references.
+            if (isSubagentEvent(e.event as { parentCallId?: unknown })) continue;
             const blocks = detectChatReferences(text);
             if (blocks.length > 0) refsBySeq.set(e.seq, blocks);
           }

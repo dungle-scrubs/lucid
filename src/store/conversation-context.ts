@@ -1,4 +1,4 @@
-import { EventKind } from "../protocol/events.js";
+import { EventKind, isSubagentEvent } from "../protocol/events.js";
 import { hashBlob } from "./blobs.js";
 import type { ArtifactVersion, Transcript, TranscriptEvent } from "./log.js";
 
@@ -36,6 +36,18 @@ const eventEntry = (row: TranscriptEvent): ContextEntry | null => {
       ...(row.harness ? { harness: row.harness } : {}),
     },
   };
+  // A subagent's own message (parentCallId, hcn 0.9.19): output of the
+  // Agent call that made it, not the assistant's own words. Projected as a
+  // tool-scoped observation it rides beside that call's results; projected
+  // as a message it would enter a fresh session's context speaking for the
+  // agent.
+  if (e.kind === EventKind.message && isSubagentEvent(e) && typeof e.text === "string")
+    return {
+      ...base,
+      kind: "tool",
+      role: "tool",
+      text: JSON.stringify({ parentCallId: e.parentCallId, text: e.text }),
+    };
   if (e.kind === EventKind.message && typeof e.text === "string")
     return {
       ...base,
@@ -180,6 +192,11 @@ export function projectConversationContext(options: {
         input.seq < through,
     )
     .map(inputEntry);
+  // Where each turn's last full assistant message landed, so its earlier
+  // partial tokens project as superseded. A subagent's own message
+  // (parentCallId, hcn 0.9.19) is not a turn's reply and must not extend
+  // the marker: doing so would drop partial tokens that no completed
+  // reply ever superseded.
   const lastMessages = new Map<string, number>();
   const interrupted = new Set(transcript.aborted);
   for (const row of transcript.events)
@@ -187,7 +204,8 @@ export function projectConversationContext(options: {
       row.seq < through &&
       row.event.kind === EventKind.message &&
       row.event.role === "assistant" &&
-      typeof row.event.text === "string"
+      typeof row.event.text === "string" &&
+      !isSubagentEvent(row.event)
     )
       lastMessages.set(row.turnId, Math.max(lastMessages.get(row.turnId) ?? -1, row.seq));
   for (const row of transcript.events) {

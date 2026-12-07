@@ -127,6 +127,13 @@ test("control kinds are not agent events; every other kind is, including unknown
     expect(isAgentEventKind(kind)).toBe(true);
 });
 
+test("hcn's warning is a control kind: a notice about the stream is not agent output", () => {
+  // hcn 0.10 reports a recovered over-long output line (and a resume it
+  // could not verify) as a warning. A bound Pi turn whose only event is a
+  // warning must not read as the model having run.
+  expect(isAgentEventKind("warning")).toBe(false);
+});
+
 test("a failure with native exit code 3 counts as the extension's exit, whatever its class", () => {
   expect(isNativeExit3({ kind: "failure", class: "native", nativeExitCode: 3 })).toBe(true);
   // A silent exit 3 (no stderr) reduces to transport in hcn (live smoke).
