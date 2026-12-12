@@ -519,6 +519,30 @@ try {
       assert.equal(headerSave()?.disabled, false);
       await act(async () => headerSave()?.click());
       assert.match(saves.at(-1) ?? "", scenario === "download" ? /first edit/ : /later edit/);
+      if (scenario === "same block") {
+        assert.equal(latest, 4);
+        await act(async () => editor.type(0, "third edit"));
+        const checkVersion = (available: number) => {
+          assert.equal(headerSave()?.textContent, `Save as v${available + 1}`);
+          const buttons = Array.from(document.querySelectorAll("button"), (b) => b.textContent);
+          assert.ok(buttons.includes(`Save mine as v${available + 1}`));
+          assert.ok(buttons.includes(`Show v${available}`));
+          assert.ok(
+            document
+              .querySelector(".saving-clause")
+              ?.textContent?.includes(`v${available} available`),
+          );
+          assert.ok(warning());
+          assert.equal(document.querySelector(".doc-frame"), frame);
+        };
+        checkVersion(4);
+        latest = 6;
+        await poll();
+        checkVersion(6);
+        await act(async () => headerSave()?.click());
+        assert.match(saves.at(-1) ?? "", /third edit/);
+        assert.equal(latest, 7);
+      }
     }
   }
 } finally {

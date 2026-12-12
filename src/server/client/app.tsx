@@ -3253,8 +3253,8 @@ const App = (): React.ReactElement => {
       const body = (await res.json()) as { version: number; supersededSince: boolean };
       setRefusal(null);
       latestSave.current = { artifactId: doc.artifactId, version: body.version };
+      announceVersion(body.version);
       if (captured !== editRevision.current) {
-        announceVersion(body.version);
         setSaved(`Saved as v${body.version}. Your newer edits still need saving.`);
         return;
       }
