@@ -1249,7 +1249,9 @@ const Thread = ({
             aria-label={interactive ? "Interject" : "Message"}
             aria-describedby={hasFiles ? "chat-file-notice" : undefined}
             title={
-              hasFiles ? "Remove files to send text." : "Enter to send. Shift+Enter for a new line."
+              hasFiles
+                ? "Remove files to send text."
+                : "Enter to send text. Shift+Enter for a new line. Pasted files are stored but cannot be sent in chat."
             }
             onPaste={(e) => {
               // assistant-ui's own paste path needs an attachments adapter
@@ -2035,36 +2037,12 @@ const App = (): React.ReactElement => {
   const [seams, setSeams] = React.useState<
     readonly { before: number; label: string; version: number }[]
   >([]);
-  /** The version asked for. Null means "follow the newest" — the ordinary
-   * state, where a new version simply appears.
-   *
-   * Choosing a version always pins it, the newest included. The rule that
-   * lucid never changes version under pending work is about lucid moving
-   * someone, not about someone moving themselves, and a pin is how the two
-   * are told apart. */
-  // A version named in the URL opens pinned to it: a link to a version has
-  // to land on that version, not on the newest one.
+  // A link or explicit choice can pin a version. Otherwise follow the newest.
   const [pinned, setPinned] = React.useState<number | null>(opened?.version ?? null);
-  /** Go to the newest version even though there is work in progress.
-   *
-   * The banner offering the newer version used to call `setPinned(null)`,
-   * and in the case it appears for, `pinned` is already `null` - nothing was
-   * ever pinned. So the click changed no state, the guard below re-ran on the
-   * same values, and the button did nothing at all.
-   *
-   * State rather than a ref, because the effect has to re-run when it is set
-   * and has to read it. It is cleared as soon as it is honoured, so it asks
-   * once rather than turning following back on for good. */
+  // An explicit request can leave queued notes on their original version.
+  // The open draft and unsaved document must still stay in their frame.
   const [forceFollow, setForceFollow] = React.useState(false);
-  const goToNewest = React.useCallback(() => {
-    // Both, because "show me the newest" has two things standing in its way
-    // and either may be present. A pin holds the target at a chosen version;
-    // work in progress holds the document where it is. Clearing only the pin
-    // was the old behaviour and did nothing when nothing was pinned; setting
-    // only the override does nothing when something is.
-    setPinned(null);
-    setForceFollow(true);
-  }, []);
+  const latestSave = React.useRef<{ artifactId: string; version: number } | null>(null);
   /** A version that arrived while there was work pending. It waits here and
    * is announced rather than swapped in underneath. */
   const [waiting, setWaiting] = React.useState<number | null>(null);
@@ -2140,6 +2118,7 @@ const App = (): React.ReactElement => {
     attach: attachToNote,
     remove: removeNoteFile,
     dismiss: dismissNoteRefusal,
+    addRefusal: refuseNote,
     reset: resetNoteFiles,
   } = useDraftFiles(token, conversationId);
   /** A comparison being read: which version the one on screen is held against,
@@ -2332,13 +2311,12 @@ const App = (): React.ReactElement => {
 
   // Navigation drops every version's local note queue as well as the
   // current draft. A selection alone has no work to lose.
+  const hasNoteDraft = draft.trim() !== "" || noteFiles.length > 0 || noteUploading.length > 0;
   const warnOnClose =
     edited ||
     comparisonDraft !== null ||
     recoveryLocked ||
-    draft.trim() !== "" ||
-    noteFiles.length > 0 ||
-    noteUploading.length > 0 ||
+    hasNoteDraft ||
     Object.values(notesByVersion).some((queue) => queue.length > 0);
   React.useEffect(() => {
     if (!warnOnClose) return;
@@ -2406,11 +2384,22 @@ const App = (): React.ReactElement => {
    * lucid never changes version under a person who has work pending — that
    * is what makes replacing the whole frame safe, and why no attempt is made
    * to patch the document in place. */
-  const pending = selection.length > 0 || draft.trim() !== "" || notes.length > 0 || edited;
-  const pendingRef = React.useRef(false);
+  const unsaved = edited || hasNoteDraft;
+  const pending = unsaved || selection.length > 0 || notes.length > 0;
+  const pendingRef = React.useRef<"unsaved" | "held" | null>(null);
   React.useLayoutEffect(() => {
-    pendingRef.current = pending;
-  }, [pending]);
+    pendingRef.current = unsaved ? "unsaved" : pending ? "held" : null;
+  }, [pending, unsaved]);
+  const canLeaveNote = () => {
+    if (!hasNoteDraft) return true;
+    setRefusal("Add or cancel your note before changing versions. Your draft is still here.");
+    return false;
+  };
+  const goToNewest = () => {
+    if (!canLeaveNote()) return;
+    setPinned(null);
+    setForceFollow(true);
+  };
   const setNotes = React.useCallback(
     (next: readonly PendingNote[]) => setNotesByVersion((prev) => ({ ...prev, [docKey]: next })),
     [docKey],
@@ -2653,20 +2642,28 @@ const App = (): React.ReactElement => {
         if (want === shown.current) {
           // Already on the asked-for version. A newer one having arrived is
           // news, not a reason to move.
+          if (forceFollow) setForceFollow(false);
           if (entry.latest > target) announceVersion(entry.latest);
           return;
         }
-        const holdForWork = () =>
-          pinned === null && pendingRef.current && shown.current !== "" && !forceFollow;
+        const holdForWork = () => {
+          if (!shown.current) return false;
+          if (pendingRef.current === "unsaved") {
+            if (pinned !== null || forceFollow) {
+              setPinned(null);
+              setForceFollow(false);
+              setRefusal(
+                "Finish your edits or note before changing versions. Your work is still here.",
+              );
+            }
+            return true;
+          }
+          return pinned === null && pendingRef.current !== null && !forceFollow;
+        };
         if (holdForWork()) {
-          // Nothing pinned, but there is work in progress: say a newer
-          // version exists and wait to be asked. `forceFollow` is that asking.
           announceVersion(entry.latest);
           return;
         }
-        // Asked for, so spent. Anything after this holds the document again
-        // the moment there is work in progress.
-        if (forceFollow) setForceFollow(false);
         fetching.current = true;
         try {
           const one = await fetch(
@@ -2681,6 +2678,15 @@ const App = (): React.ReactElement => {
             announceVersion(entry.latest);
             return;
           }
+          // A settled save may have advanced the head while this download was in flight.
+          const receipt = latestSave.current;
+          if (
+            pinned === null &&
+            receipt?.artifactId === entry.artifactId &&
+            target < receipt.version
+          )
+            return;
+          if (forceFollow) setForceFollow(false);
           shown.current = want;
 
           // Follow the reader's place into the version being taken up (#180).
@@ -2849,7 +2855,7 @@ const App = (): React.ReactElement => {
     const spots = await capture.current(selection);
     if (owner !== noteDraft.current || spots.length === 0) return;
     if (noteInput !== draftRef.current) {
-      setRefusal("The note changed. Review it and choose Add note again.");
+      refuseNote(null, "The note changed. Review it and choose Add note again.");
       return;
     }
     // Three ways of finding each spot again, written now, against the
@@ -2893,7 +2899,17 @@ const App = (): React.ReactElement => {
       ],
     }));
     cancelNote();
-  }, [noteInput, noteDraft, notes, docKey, doc, messages.length, pinnedOld, cancelNote]);
+  }, [
+    noteInput,
+    noteDraft,
+    refuseNote,
+    notes,
+    docKey,
+    doc,
+    messages.length,
+    pinnedOld,
+    cancelNote,
+  ]);
 
   const sendNotes = React.useCallback(async (): Promise<void> => {
     if (notes.length === 0 || doc === null || token === null || dead) return;
@@ -3229,6 +3245,7 @@ const App = (): React.ReactElement => {
       }
       const body = (await res.json()) as { version: number; supersededSince: boolean };
       setRefusal(null);
+      latestSave.current = { artifactId: doc.artifactId, version: body.version };
       if (captured !== editRevision.current) {
         announceVersion(body.version);
         setSaved(`Saved as v${body.version}. Your newer edits still need saving.`);
@@ -3636,7 +3653,7 @@ const App = (): React.ReactElement => {
    * (6c names the quantity in the discard dialog). */
   const onDirty = React.useCallback((edits: number): void => {
     editRevision.current++;
-    pendingRef.current = true;
+    pendingRef.current = "unsaved";
     setEdited(true);
     setEditedCount(edits);
   }, []);
@@ -3919,7 +3936,7 @@ const App = (): React.ReactElement => {
                             {headerTitle(doc)}
                             <span className="saving-clause">
                               {waiting !== null && waiting > doc.version
-                                ? `unsaved · v${waiting} arrived while you typed`
+                                ? `unsaved · v${waiting} available`
                                 : "unsaved changes"}
                             </span>
                             <button
@@ -3979,6 +3996,7 @@ const App = (): React.ReactElement => {
                                   value={String(doc.version)}
                                   aria-label="Version"
                                   onChange={(e) => {
+                                    if (!canLeaveNote()) return;
                                     const picked = Number.parseInt(e.target.value, 10);
                                     // Choosing the current version is choosing to follow
                                     // it, not to pin it there. Otherwise the newest
@@ -4038,11 +4056,7 @@ const App = (): React.ReactElement => {
                               </select>
                             )}
                             {comparing === null && pinned !== null ? (
-                              <button
-                                type="button"
-                                className="v latest"
-                                onClick={() => setPinned(null)}
-                              >
+                              <button type="button" className="v latest" onClick={goToNewest}>
                                 {viewingOld ? "Back to current" : "Follow newest"}
                               </button>
                             ) : null}
@@ -4434,7 +4448,9 @@ const App = (): React.ReactElement => {
                               : null
                           }
                           onSave={() => void save()}
-                          onShowWaiting={(arrived) => setConfirmDiscard(arrived)}
+                          onShowWaiting={(arrived) => {
+                            if (canLeaveNote()) setConfirmDiscard(arrived);
+                          }}
                           attachments={attached}
                           uploading={uploading}
                           refusals={refusals}
@@ -4616,11 +4632,13 @@ const App = (): React.ReactElement => {
                 {confirmDiscardEdit ? (
                   <Dialog
                     title={
-                      editedCount > 1
-                        ? `Discard your ${editedCount} edits?`
-                        : editedCount === 1
-                          ? "Discard your edit?"
-                          : "Discard your changes?"
+                      saved !== null
+                        ? "Discard your unsaved changes?"
+                        : editedCount > 1
+                          ? `Discard your ${editedCount} edits?`
+                          : editedCount === 1
+                            ? "Discard your edit?"
+                            : "Discard your changes?"
                     }
                     body={
                       <>

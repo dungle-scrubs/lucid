@@ -66,7 +66,8 @@ const save = Promise.withResolvers<void>();
 const upload = Promise.withResolvers<void>();
 const saves: string[] = [];
 const inputs: string[] = [];
-let latest = 1;
+const initialVersion = scenario === "pick older" || scenario === "pick then type" ? 2 : 1;
+let latest = initialVersion;
 let requested = false;
 Object.assign(globalThis, {
   fetch: async (path: string, opts: RequestInit) => {
@@ -109,7 +110,7 @@ Object.assign(globalThis, {
     }
     if (/\/doc\/\d+$/.test(path)) {
       const version = Number(path.split("/").pop());
-      if (version > 1) {
+      if (version !== initialVersion) {
         requested = true;
         await download.promise;
       }
@@ -201,6 +202,10 @@ async function chatFiles() {
 try {
   if (scenario === "chat files") await chatFiles();
   else if (
+    scenario === "show newest" ||
+    scenario === "pick older" ||
+    scenario === "pick then type" ||
+    scenario === "empty click" ||
     scenario === "cancel" ||
     scenario === "late upload" ||
     scenario === "change during capture" ||
@@ -214,7 +219,7 @@ try {
             data: {
               source: "lucid-artifact",
               artifactId: "doc",
-              version: 1,
+              version: initialVersion,
               kind: "selection",
               ids: id ? [id] : [],
               rect: { x: 10, y: 10, width: 60, height: 15 },
@@ -222,6 +227,23 @@ try {
           }),
         );
       });
+    const switchVersion = () =>
+      act(async () => {
+        if (scenario === "show newest") {
+          const button = document.querySelector<HTMLButtonElement>(".doc-waiting button");
+          assert.ok(button);
+          button.click();
+        } else {
+          const picker = document.querySelector<HTMLSelectElement>('select[aria-label="Version"]');
+          assert.ok(picker);
+          picker.value = "1";
+          picker.dispatchEvent(new w.Event("change", { bubbles: true }));
+        }
+      });
+    if (scenario === "pick then type") {
+      await switchVersion();
+      assert.ok(requested);
+    }
     await select("e1");
     const empty = warning();
     const attach = () =>
@@ -241,74 +263,136 @@ try {
       act(async () =>
         document.querySelector<HTMLButtonElement>(".note-pop-actions .primary")?.click(),
       );
-    const capture = scenario.endsWith("during capture");
-    if (!capture) {
-      if (scenario === "cancel") upload.resolve();
+    if (scenario === "empty click") {
       await attach();
       await select("");
       assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
-    }
-    const uploadingOrAttached = warning();
-    if (!capture) await cancel();
-    const canceled = warning();
-    if (!capture) await select("e2");
-    await act(async () => upload.resolve());
-    const box = document.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Annotation note text"]',
-    );
-    assert.ok(box);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
-        box,
-        "second note",
-      );
-      box.dispatchEvent(new w.Event("input", { bubbles: true }));
-    });
-    const typed = warning();
-    if (capture) {
-      // Hold the frame's capture request until the user has changed the draft.
-      const source = frame.contentWindow;
-      assert.ok(source);
-      const post = source.postMessage;
-      let resume: (() => void) | undefined;
-      source.postMessage = (data) => {
-        if (data.kind === "capture") resume = () => post(data, "*");
-        else post(data, "*");
-      };
-      await add();
-      assert.ok(resume);
-      if (scenario === "cancel during capture") await cancel();
-      else await attach();
-      source.postMessage = post;
-      await act(async () => resume?.());
-      if (scenario === "change during capture") {
-        assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
-        assert.equal(box.value, "second note");
-        await add();
+      await cancel();
+      await act(async () => upload.resolve());
+      assert.ok(!warning());
+    } else if (
+      scenario === "show newest" ||
+      scenario === "pick older" ||
+      scenario === "pick then type"
+    ) {
+      if (scenario === "show newest") {
+        latest = 2;
+        await poll();
       }
-    } else await add();
-    const queued = warning();
-    await act(async () => {
-      w.dispatchEvent(
-        new w.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
-      );
-    });
-    if (scenario === "cancel during capture") {
-      assert.equal(inputs.length, 0);
-      assert.equal(warning(), false);
-    } else {
-      assert.equal(inputs.length, 1);
-      assert.match(inputs[0] ?? "", /second note/);
-      assert.equal(inputs[0]?.includes("paper.txt"), scenario === "change during capture");
-      if (!capture)
-        assert.deepEqual(
-          { empty, uploadingOrAttached, canceled, typed, queued },
-          { empty: false, uploadingOrAttached: true, canceled: false, typed: true, queued: true },
+      if (scenario === "pick then type") {
+        const box = document.querySelector<HTMLTextAreaElement>(
+          'textarea[aria-label="Annotation note text"]',
         );
+        assert.ok(box);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
+            box,
+            "keep this",
+          );
+          box.dispatchEvent(new w.Event("input", { bubbles: true }));
+        });
+      } else {
+        if (scenario === "show newest") {
+          upload.resolve();
+          download.resolve();
+        }
+        await attach();
+        await switchVersion();
+      }
+      await act(async () => download.resolve());
+      await poll();
+      await act(async () => upload.resolve());
+      assert.ok(document.querySelector(".doc-frame") === frame);
+      assert.ok(warning());
+      if (scenario === "pick then type")
+        assert.equal(
+          document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Annotation note text"]')
+            ?.value,
+          "keep this",
+        );
+      else
+        assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
+      await cancel();
+      assert.ok(!warning());
+      await switchVersion();
+      await poll();
+      assert.equal(
+        document.querySelector(".doc-frame")?.getAttribute("title"),
+        initialVersion === 1 ? "doc v2" : "doc v1",
+      );
+    } else {
+      const capture = scenario.endsWith("during capture");
+      if (!capture) {
+        if (scenario === "cancel") upload.resolve();
+        await attach();
+        assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
+      }
+      const uploadingOrAttached = warning();
+      if (!capture) await cancel();
+      const canceled = warning();
+      if (!capture) await select("e2");
+      await act(async () => upload.resolve());
+      const box = document.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Annotation note text"]',
+      );
+      assert.ok(box);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
+          box,
+          "second note",
+        );
+        box.dispatchEvent(new w.Event("input", { bubbles: true }));
+      });
+      const typed = warning();
+      if (capture) {
+        // Hold the frame's capture request until the user has changed the draft.
+        const source = frame.contentWindow;
+        assert.ok(source);
+        const post = source.postMessage;
+        let resume: (() => void) | undefined;
+        source.postMessage = (data) => {
+          if (data.kind === "capture") resume = () => post(data, "*");
+          else post(data, "*");
+        };
+        await add();
+        assert.ok(resume);
+        if (scenario === "cancel during capture") await cancel();
+        else await attach();
+        source.postMessage = post;
+        await act(async () => resume?.());
+        if (scenario === "change during capture") {
+          assert.ok(
+            document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"),
+          );
+          assert.match(document.querySelector(".attached.in-note")?.textContent ?? "", /Review it/);
+          assert.equal(box.value, "second note");
+          await add();
+        }
+      } else await add();
+      const queued = warning();
+      await act(async () => {
+        w.dispatchEvent(
+          new w.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
+        );
+      });
+      if (scenario === "cancel during capture") {
+        assert.equal(inputs.length, 0);
+        assert.equal(warning(), false);
+      } else {
+        assert.equal(inputs.length, 1);
+        assert.match(inputs[0] ?? "", /second note/);
+        assert.equal(inputs[0]?.includes("paper.txt"), scenario === "change during capture");
+        if (!capture)
+          assert.deepEqual(
+            { empty, uploadingOrAttached, canceled, typed, queued },
+            { empty: false, uploadingOrAttached: true, canceled: false, typed: true, queued: true },
+          );
+      }
     }
   } else {
     latest = 2;
-    const slowDownload = scenario === "late version";
+    const settled = scenario === "settled save";
+    const slowDownload = scenario === "late version" || settled;
     if (scenario === "download" || slowDownload) {
       await poll();
       assert.ok(requested);
@@ -341,7 +425,7 @@ try {
         assert.ok(button.disabled && other.disabled);
         await act(async () => other.click());
         assert.equal(saves.length, 1);
-      } else {
+      } else if (!settled) {
         await act(async () => editor.type(scenario === "same block" ? 0 : 1, "later edit"));
       }
       await act(async () => save.resolve());
@@ -353,14 +437,22 @@ try {
         assert.ok(retry && !retry.disabled && !button.disabled);
         await act(async () => retry.click());
         assert.equal(saves.length, 2);
-      } else if (scenario !== "two buttons") {
+      } else if (scenario !== "two buttons" && !settled) {
         assert.equal(headerSave()?.textContent, "Save as v4");
+        assert.match(document.querySelector(".saving-clause")?.textContent ?? "", /v3 available/);
+        assert.match(document.querySelector(".note-actions")?.textContent ?? "", /Saved as v3/);
       }
       await act(async () => download.resolve());
-      if (slowDownload) assert.equal(headerSave()?.textContent, "Save as v4");
+      if (settled) {
+        assert.ok(
+          document.querySelector(".doc-frame") === frame,
+          "v2 replaced the settled v3 save",
+        );
+        assert.match(document.querySelector(".note-actions")?.textContent ?? "", /saved as v3/);
+      } else if (slowDownload) assert.equal(headerSave()?.textContent, "Save as v4");
       await poll();
     }
-    if (scenario === "two buttons" || scenario === "refusal") {
+    if (scenario === "two buttons" || scenario === "refusal" || settled) {
       assert.equal(warning(), false);
       assert.equal(document.querySelector(".doc-frame")?.getAttribute("title"), "doc v3");
     } else {
@@ -375,4 +467,6 @@ try {
   editor.close();
   w.close();
 }
+// Let rejections from the last interaction surface before stopping background timers.
+await new Promise<void>((resolve) => setImmediate(resolve));
 process.exit(0);
