@@ -59,22 +59,12 @@ export async function runHandoff(
       refuseUnmanaged();
   }
   let id: string;
-  // A receipt hit means retry: the full equality rule below applies.
-  // A fresh creation accepts anything the parser allows.
-  let isRetry = request.conversationId !== undefined;
   if (request.conversationId !== undefined) {
     id = request.conversationId;
   } else {
     // Defaults resolve once, in the parser. This function takes shaped settings as-is.
     const settings = request.settings;
     try {
-      // A missing root means no receipt exists yet. createWithReceipt
-      // creates the root; this probe must not fail first.
-      try {
-        isRetry = (await records.discoveryIndex.receipts(String(request.creationId))).length > 0;
-      } catch {
-        isRetry = false;
-      }
       const created = await createWithReceipt(
         records.rootDir,
         String(request.creationId),
@@ -130,63 +120,58 @@ export async function runHandoff(
   })();
   let closed = false;
   try {
-    // Retry equality (RFC Design 1): a retry must be byte-identical in
-    // artifact bytes, continuation id and text. Any difference is E-HUB-02.
-    // Fresh creations skip this: nothing exists to differ from.
-    if (isRetry) {
-      const priorArtifact = host.readArtifact(
-        request.artifact.artifactId,
-        request.artifact.version,
+    // Another caller can finish between receipt lookup and presence acquisition.
+    // Decide against the record we hold, even if we expected an empty shell.
+    const priorArtifact = host.readArtifact(request.artifact.artifactId, request.artifact.version);
+    if (priorArtifact && priorArtifact.bytes !== request.artifact.bytes)
+      throw new HubError(
+        "This handoff was retried with different artifact bytes. Reconcile the request and retry with a fresh creation ID.",
+        "E-HUB-02",
+        409,
       );
-      if (priorArtifact && priorArtifact.bytes !== request.artifact.bytes)
+    const inputs = host.snapshot().transcript.inputs;
+    const priorInput = inputs.find((input) => input.id === request.continuation.inputId);
+    if (!priorInput) {
+      if (inputs.length > 0)
         throw new HubError(
-          "This handoff was retried with different artifact bytes. Reconcile the request and retry with a fresh creation ID.",
+          "This handoff was retried with a different continuation. Reconcile the request and retry with a fresh creation ID.",
           "E-HUB-02",
           409,
         );
-      const priorInput = host
-        .snapshot()
-        .transcript.inputs.find((input) => input.id === request.continuation.inputId);
-      if (!priorInput) {
-        const others = host.snapshot().transcript.inputs;
-        if (others.length > 0)
-          throw new HubError(
-            "This handoff was retried with a different continuation. Reconcile the request and retry with a fresh creation ID.",
-            "E-HUB-02",
-            409,
-          );
-      } else if (priorInput.text !== request.continuation.text)
+    } else if (priorInput.text !== request.continuation.text)
+      throw new HubError(
+        "This continuation ID was used with different text. Use a new input ID.",
+        "E-HUB-02",
+        409,
+      );
+    else {
+      // The continuation alone cannot prove that this version was published.
+      if (!priorArtifact)
         throw new HubError(
-          "This continuation ID was used with different text. Use a new input ID.",
+          "This retry names a document version missing from the record. Check the request or use a new creation ID.",
           "E-HUB-02",
           409,
         );
-      else {
-        // The continuation alone cannot prove that this version was published.
-        if (!priorArtifact)
-          throw new HubError(
-            "This retry names a document version missing from the record. Check the request or use a new creation ID.",
-            "E-HUB-02",
-            409,
-          );
-        // Byte-identical retry, or an existing record already holding this
-        // exact input: nothing to append. Report the existing receipt as
-        // already present rather than queued.
-        host.close();
-        closed = true;
-        presence.release();
-        return {
-          artifactUrl: artifactUrl(request.serverUrl, id, request.artifact.artifactId),
-          continuation: { idempotent: true, inputId: priorInput.id, seq: priorInput.seq },
-          conversationId: id,
-          publication: { status: "published", version: priorArtifact.version },
-        };
-      }
+      // Byte-identical retry, or an existing record already holding this
+      // exact input: nothing to append. Report the existing receipt as
+      // already present rather than queued.
+      host.close();
+      closed = true;
+      presence.release();
+      return {
+        artifactUrl: artifactUrl(request.serverUrl, id, request.artifact.artifactId),
+        continuation: { idempotent: true, inputId: priorInput.id, seq: priorInput.seq },
+        conversationId: id,
+        publication: { status: "published", version: priorArtifact.version },
+      };
     }
     // An already-held artifact is exempt: its policy was chosen at
     // creation. Byte conflicts refuse before theme checks.
-    const held = host.readArtifact(request.artifact.artifactId, request.artifact.version);
-    if (!held && declaredTheme(request.artifact.bytes) === "unmanaged" && !markedUnmanaged) {
+    if (
+      !priorArtifact &&
+      declaredTheme(request.artifact.bytes) === "unmanaged" &&
+      !markedUnmanaged
+    ) {
       host.close();
       closed = true;
       presence.release();

@@ -75,6 +75,37 @@ test("handoff round trip: record, artifact, continuation, URL", async () => {
   }
 });
 
+test("concurrent handoffs with one creation ID accept only one continuation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-handoff-"));
+  try {
+    const records = join(root, "records");
+    const parsed = parseHandoffRequest(await readHandoffRequest(requestFile(root)));
+    const results = await Promise.allSettled(
+      ["first", "second"].map((inputId) =>
+        runHandoff({ ...parsed, continuation: { ...parsed.continuation, inputId } }, records),
+      ),
+    );
+    const accepted = results.filter((r) => r.status === "fulfilled");
+    expect(accepted).toHaveLength(1);
+    const rejected = results.find((r) => r.status === "rejected");
+    expect(rejected?.reason).toBeInstanceOf(HubError);
+    // A concurrent caller can see a busy record or the completed conflicting input.
+    expect(["E-HUB-02", "E-HUB-03"]).toContain(rejected?.reason.code);
+    const winner = accepted[0]?.value;
+    if (!winner) throw new Error("No handoff succeeded");
+    const host = openWriter(conversations(records).dirFor(winner.conversationId));
+    try {
+      expect(host.snapshot().transcript.inputs.map((input) => input.id)).toEqual([
+        winner.continuation.inputId,
+      ]);
+    } finally {
+      host.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("identical retry returns the same conversation", async () => {
   const root = mkdtempSync(join(tmpdir(), "lucid-handoff-"));
   try {
