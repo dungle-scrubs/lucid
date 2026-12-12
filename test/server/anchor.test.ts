@@ -338,3 +338,62 @@ describe("anchoring to selected text rather than a whole element", () => {
     expect(sel?.quote.suffix).toContain("Ship it");
   });
 });
+
+describe("a note on repeated text stays on its occurrence", () => {
+  /** The document the note was made against: a heading plus `n` identical
+   * paragraphs, with real whitespace between the elements. The whitespace is
+   * part of the document's text, so offsets that skip it disagree with a
+   * slice of `textContent`. */
+  const repeated = (n: number, extra = ""): string =>
+    `<body>\n<h1>Checklist</h1>\n${"<p>Do the thing.</p>\n".repeat(n)}${extra}</body>`;
+  /** The same document after the agent appended an unrelated paragraph. */
+  const appended = (n: number): string =>
+    repeated(n, "<p>A later paragraph, unrelated to the note.</p>\n");
+
+  for (const kind of ["whole paragraph", "selected words"]) {
+    test(`a note on repeated text keeps its target: ${kind}`, () => {
+      for (const n of [2, 3, 5]) {
+        const doc = parse(repeated(n));
+        const target = parse(appended(n));
+        for (let at = 2; at <= n + 1; at += 1) {
+          const id = `e${at}`;
+          const sel =
+            kind === "whole paragraph"
+              ? selectorsFor(doc, id)
+              : selectorsForQuote(doc, id, "the thing");
+          if (!sel) throw new Error(`no ${id}`);
+          expect(resolveSpot(target, sel, true)).toMatchObject({ resolved: true, elementId: id });
+        }
+      }
+    });
+  }
+
+  test("twins the evidence cannot tell apart leave the note unresolved", () => {
+    // A paragraph was prepended, so every offset moved. The quote matches
+    // twice, the stored position no longer holds its text, and a path that
+    // lands on one twin confirms against the other just as happily: no
+    // layer can name the occurrence the note was made on, so the note stays
+    // lost rather than moving to the first twin.
+    const before = "<body>\n<p>Do the thing.</p>\n<p>Do the thing.</p>\n</body>";
+    const after =
+      "<body>\n<p>A new first paragraph.</p>\n<p>Do the thing.</p>\n<p>Do the thing.</p>\n</body>";
+    const sel = selectorsFor(parse(before), "e2");
+    if (sel === null) throw new Error("no e2");
+    const r = resolveSpot(parse(after), sel, true);
+    expect(r.resolved).toBe(false);
+    if (r.resolved) return;
+    expect(r.why).toBe("ambiguous");
+  });
+});
+
+test("a repeated paragraph starting with bold text keeps the selected element", () => {
+  const block = "<p><strong>Do</strong> the thing.</p>";
+  const before = parse(`<body>${block}\n${block}</body>`);
+  const after = parse(`<body>${block}\n${block}<p>More</p></body>`);
+  for (const id of ["e3", "e4"]) {
+    for (const sel of [selectorsFor(before, id), selectorsForQuote(before, id, "Do")]) {
+      if (!sel) throw new Error("missing selector");
+      expect(resolveSpot(after, sel, true)).toMatchObject({ resolved: true, elementId: id });
+    }
+  }
+});

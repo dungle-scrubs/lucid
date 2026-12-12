@@ -3,7 +3,7 @@ import { declaredTheme, refuseUnmanaged } from "../protocol/artifact-theme.js";
 import { HubError } from "../protocol/hub-errors.js";
 import { atomicSidecar } from "../store/atomic-file.js";
 import { openWriter } from "../store/conversation-host.js";
-import { createWithReceipt } from "../store/creation.js";
+import { CreationError, createWithReceipt } from "../store/creation.js";
 import { pathsForDir } from "../store/errors.js";
 import { LockError } from "../store/flock.js";
 import { acquirePresence } from "../store/presence.js";
@@ -84,6 +84,10 @@ export async function runHandoff(
       );
       id = created.conversationId;
     } catch (cause) {
+      if (cause instanceof CreationError)
+        throw new HubError(cause.message, cause.code, cause.status, [
+          cause.status === 503 ? "Retry the same request" : "Review creation request",
+        ]);
       if (cause instanceof WorkingFolderError)
         throw new HubError(cause.message, "E-HUB-04", 400, ["Choose a working folder"]);
       throw cause;
@@ -158,6 +162,13 @@ export async function runHandoff(
           409,
         );
       else {
+        // The continuation alone cannot prove that this version was published.
+        if (!priorArtifact)
+          throw new HubError(
+            "This retry names a document version missing from the record. Check the request or use a new creation ID.",
+            "E-HUB-02",
+            409,
+          );
         // Byte-identical retry, or an existing record already holding this
         // exact input: nothing to append. Report the existing receipt as
         // already present rather than queued.
@@ -168,7 +179,7 @@ export async function runHandoff(
           artifactUrl: artifactUrl(request.serverUrl, id, request.artifact.artifactId),
           continuation: { idempotent: true, inputId: priorInput.id, seq: priorInput.seq },
           conversationId: id,
-          publication: { status: "published", version: request.artifact.version },
+          publication: { status: "published", version: priorArtifact.version },
         };
       }
     }
