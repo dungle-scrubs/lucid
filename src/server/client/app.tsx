@@ -45,11 +45,11 @@ import {
   ARTIFACT_TITLE_MAX,
   artifactDisplayName as displayName,
 } from "../../protocol/artifact-title.js";
-import { ATTACHMENT_BYTES_MAX } from "../../protocol/attachment.js";
 import { comparisonMetadata } from "../../protocol/comparison-note.js";
 import type { CompatibilityDiagnostic } from "../../protocol/compatibility.js";
 import type { ExecutionView } from "../../protocol/execution-view.js";
 import type { ApprovalState } from "../../protocol/native-approvals.js";
+import { TOKEN_HEADER } from "../constants.js";
 import { type Activity as ActivitySnapshot, describeActivity, type Report } from "./activity.js";
 import {
   type Confidence,
@@ -139,13 +139,13 @@ import {
 import { Tooltip } from "./tooltip.js";
 import { useArtifactAppearance } from "./use-artifact-appearance.js";
 import { useDocumentMode } from "./use-document-mode.js";
+import { type Attached, type Refusal, type Uploading, useDraftFiles } from "./use-draft-files.js";
 
 import { diffVersions } from "./version-diff.js";
 import { isReadOnly, versionState } from "./version-state.js";
 
 /** Kept in step with the server's own poll interval. */
 const POLL_MS = 500;
-const TOKEN_HEADER = "x-lucid-token";
 
 interface Line {
   readonly delivery?: Msg["delivery"];
@@ -753,43 +753,6 @@ export const ChatText = ({
 const pastedFiles = (e: React.ClipboardEvent): File[] =>
   pastedFilesFromData(e.clipboardData ?? null);
 
-/** A file attached to the message being written. Stored already - the hash
- * is the record's, not the page's - so the page holds a reference and a URL
- * to show it by, never a second copy of the bytes. */
-interface Attached {
-  readonly hash: string;
-  readonly name: string;
-  readonly contentType: string;
-  readonly bytes: number;
-  readonly text: boolean;
-  /** An object URL for the thumbnail, or null for a file with no picture.
-   *
-   * An object URL rather than the endpoint's own: an `img` tag cannot send
-   * the token header every `/api/` path requires, and putting a token in a
-   * URL puts it in logs and referrers. The page fetches the bytes with the
-   * header and shows what it already holds. */
-  readonly url: string | null;
-}
-
-/** A file on its way to the store. The bytes are known the moment they are
- * chosen - `file.size` - and that is all the chip claims: a count, never a
- * percentage, because a fetch cannot report how much of the body has left. */
-interface Uploading {
-  readonly id: string;
-  readonly name: string;
-  readonly bytes: number;
-}
-
-/** The substrate refusing an attach or a send (4a state 5, G2). The reason
- * rides on the chip and stays until it is dismissed: a toast that leaves on
- * its own would take the only statement of what happened with it. */
-interface Refusal {
-  readonly id: string;
-  /** What was refused, when the refusal is about a file. */
-  readonly name: string | null;
-  readonly reason: string;
-}
-
 /** "18 KB", "3.4 MB" - one decimal under ten, whole above, as the design
  * writes sizes on its chips. */
 const fmtBytes = (n: number): string => {
@@ -1056,6 +1019,7 @@ const Thread = ({
   // file dropped on the composer still attaches: storing one is a lucid
   // act, not a driving act.
   const interactive = driver.profile === "interactive";
+  const hasFiles = uploading.length > 0 || attachments.length > 0;
   const inputBlocked = comparisonBlocked || recovery.busy || recovery.state.status !== "idle";
   return (
     <ThreadPrimitive.Root className={dead ? "thread-root dead" : "thread-root"}>
@@ -1203,6 +1167,12 @@ const Thread = ({
 
         {uploading.length + attachments.length + refusals.length === 0 ? null : (
           <div className="attached">
+            {hasFiles ? (
+              <div className="chat-file-notice" id="chat-file-notice" role="status">
+                Chat can’t send files yet. Remove the files to send text, or attach them to a
+                document note.
+              </div>
+            ) : null}
             {uploading.map((u) => (
               <UploadingChip key={u.id} name={u.name} bytes={u.bytes} />
             ))}
@@ -1237,6 +1207,9 @@ const Thread = ({
 
         <HeadlessFallbackLabel />
         <ComposerPrimitive.Root
+          onSubmit={(event) => {
+            if (hasFiles) event.preventDefault();
+          }}
           className={dragOver ? "composer dragover" : invite ? "composer inviting" : "composer"}
           onDragOver={(e) => {
             // Without the preventDefault the drop never fires and the
@@ -1267,14 +1240,17 @@ const Thread = ({
                 : inputBlocked
                   ? "Resolve the saved send to continue…"
                   : dragOver
-                    ? "Drop to attach — the original is kept"
+                    ? "Drop to store a file. Chat can’t send files yet."
                     : interactive
                       ? "Interject…"
                       : "Send a message…"
             }
             rows={2}
             aria-label={interactive ? "Interject" : "Message"}
-            title="Enter to send; Shift+Enter for a new line. Paste images or files to attach them"
+            aria-describedby={hasFiles ? "chat-file-notice" : undefined}
+            title={
+              hasFiles ? "Remove files to send text." : "Enter to send. Shift+Enter for a new line."
+            }
             onPaste={(e) => {
               // assistant-ui's own paste path needs an attachments adapter
               // the external store does not provide, so lucid handles the
@@ -1292,7 +1268,7 @@ const Thread = ({
                   type="button"
                   className="composer-attach"
                   aria-label="Attach a file"
-                  title="Attach a file"
+                  title="Store a file in this conversation. Chat cannot send it to the agent."
                   disabled={dead}
                   onClick={() => attachmentPicker.current?.click()}
                 >
@@ -2147,34 +2123,25 @@ const App = (): React.ReactElement => {
   } | null>(null);
   /** Noted blocks wholly below the fold (3g), pushed by the frame. */
   const [marksBelow, setMarksBelow] = React.useState<readonly number[]>([]);
-  /** Files attached to the message being written. Stored the moment they are
-   * chosen, so closing the page does not lose them. */
-  const [attached, setAttached] = React.useState<readonly Attached[]>([]);
-  /** Files on the note being written. Separate from the composer's: a note is
-   * about a spot, and its files are about that note. */
-  // Each draft owns its previews and in-flight uploads. A late result
-  // from a closed draft must never attach to the next note.
-  const noteDraft = React.useRef(new Map<string, Attached>());
-  const [noteFiles, setNoteFiles] = React.useState<readonly Attached[]>([]);
-  /** Files on their way to the store (4a state 3), composer and note box
-   * separately - a chip belongs to the surface it was dropped on. */
-  const [uploading, setUploading] = React.useState<readonly Uploading[]>([]);
-  const [noteUploading, setNoteUploading] = React.useState<readonly Uploading[]>([]);
-  /** The substrate refused an attach or a send (4a state 5, G2). The chip
-   * stays until it is dismissed - never a toast. */
-  const [refusals, setRefusals] = React.useState<readonly Refusal[]>([]);
-  const [noteRefusals, setNoteRefusals] = React.useState<readonly Refusal[]>([]);
-  const refusalSeq = React.useRef(0);
-
-  /** A refusal as a fact the surface holds, not a message that times out. */
-  const addRefusal = React.useCallback((name: string | null, reason: string): void => {
-    const id = `r${refusalSeq.current++}`;
-    setRefusals((prev) => [...prev, { id, name, reason }]);
-  }, []);
-  const addNoteRefusal = React.useCallback((name: string | null, reason: string): void => {
-    const id = `n${refusalSeq.current++}`;
-    setNoteRefusals((prev) => [...prev, { id, name, reason }]);
-  }, []);
+  const {
+    files: attached,
+    uploading,
+    refusals,
+    attach: attachFiles,
+    remove: removeAttachment,
+    dismiss,
+    addRefusal,
+  } = useDraftFiles(token, conversationId);
+  const {
+    owner: noteDraft,
+    files: noteFiles,
+    uploading: noteUploading,
+    refusals: noteRefusals,
+    attach: attachToNote,
+    remove: removeNoteFile,
+    dismiss: dismissNoteRefusal,
+    reset: resetNoteFiles,
+  } = useDraftFiles(token, conversationId);
   /** A comparison being read: which version the one on screen is held against,
    * and that version's bytes once they arrive. `null` bytes mean it could not
    * be read, which is reported rather than shown as an empty side. */
@@ -2233,20 +2200,6 @@ const App = (): React.ReactElement => {
   const [sending, setSending] = React.useState(false);
   const sendingNotes = React.useRef(false);
   const queueSendRef = React.useRef<(() => Promise<void>) | null>(null);
-
-  const releaseNoteFiles = React.useCallback(() => {
-    for (const file of noteDraft.current.values()) {
-      if (file.url !== null) URL.revokeObjectURL(file.url);
-    }
-    noteDraft.current = new Map();
-  }, []);
-  React.useEffect(() => releaseNoteFiles, [releaseNoteFiles]);
-  const resetNoteFiles = React.useCallback(() => {
-    releaseNoteFiles();
-    setNoteFiles([]);
-    setNoteUploading([]);
-    setNoteRefusals([]);
-  }, [releaseNoteFiles]);
 
   // Backing out. A selection with no way out of it was a dead end: the note
   // box stayed open over the document with nothing but Add note in it.
@@ -2940,7 +2893,7 @@ const App = (): React.ReactElement => {
       ],
     }));
     cancelNote();
-  }, [noteInput, notes, docKey, doc, messages.length, pinnedOld, cancelNote]);
+  }, [noteInput, noteDraft, notes, docKey, doc, messages.length, pinnedOld, cancelNote]);
 
   const sendNotes = React.useCallback(async (): Promise<void> => {
     if (notes.length === 0 || doc === null || token === null || dead) return;
@@ -3241,144 +3194,6 @@ const App = (): React.ReactElement => {
     );
   };
 
-  /** Store a chosen file and describe it back. Shared by the composer and
-   * the note box, because storing is the same act either way - only what the
-   * reference is then attached to differs. A refusal goes to whichever
-   * surface asked, and each file settles on its own - by its place in the
-   * chosen set, since names can repeat - so its chip leaves when its own
-   * bytes have landed. */
-  const storeFiles = React.useCallback(
-    async (
-      files: FileList | readonly File[],
-      onRefusal: (name: string | null, reason: string) => void,
-      onSettled: (at: number) => void,
-    ): Promise<readonly Attached[]> => {
-      if (token === null || conversationId === "") return [];
-      const out: Attached[] = [];
-      for (let at = 0; at < files.length; at += 1) {
-        const file = files instanceof FileList ? files.item(at) : (files[at] ?? null);
-        if (file === null) continue;
-        try {
-          const res = await fetch(
-            `/api/conversations/${encodeURIComponent(conversationId)}/attachments`,
-            {
-              method: "POST",
-              headers: {
-                [TOKEN_HEADER]: token,
-                "x-lucid-filename": file.name,
-                "content-type": file.type === "" ? "application/octet-stream" : file.type,
-              },
-              body: file,
-            },
-          );
-          if (!res.ok) {
-            const said = (await res.json().catch(() => ({}))) as { error?: string };
-            // The real bound, not the prototype's: 25 MB is what this build
-            // refuses, and the chip says that in the bound's own decimal
-            // units - the coverage ruling names the exact wording.
-            onRefusal(
-              file.name,
-              said.error === "attachment-too-large"
-                ? `over the ${ATTACHMENT_BYTES_MAX / 1_000_000} MB limit`
-                : `could not attach: ${said.error ?? res.status}`,
-            );
-            continue;
-          }
-          const a = (await res.json()) as Omit<Attached, "url">;
-          let url: string | null = null;
-          if (a.contentType.startsWith("image/")) {
-            const got = await fetch(
-              `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${a.hash}`,
-              { headers: { [TOKEN_HEADER]: token } },
-            );
-            if (got.ok) {
-              const blob = await got.blob();
-              // Served as an image only when the BYTES say so: a file that
-              // claimed to be a picture and is not comes back as bytes and
-              // gets the placeholder rather than a broken one.
-              if (blob.type.startsWith("image/")) url = URL.createObjectURL(blob);
-            }
-          }
-          out.push({ ...a, url });
-        } catch (e: unknown) {
-          onRefusal(file.name, `could not attach: ${String(e)}`);
-        } finally {
-          onSettled(at);
-        }
-      }
-      return out;
-    },
-    [token, conversationId],
-  );
-
-  const attachToNote = React.useCallback(
-    async (files: FileList | readonly File[]): Promise<void> => {
-      const owner = noteDraft.current;
-      const batch = Array.from(files);
-      const chips = batch.map((f) => ({
-        id: `n${refusalSeq.current++}`,
-        name: f.name,
-        bytes: f.size,
-      }));
-      setNoteUploading((prev) => [...prev, ...chips]);
-      const stored = await storeFiles(
-        batch,
-        (name, reason) => {
-          if (owner === noteDraft.current) addNoteRefusal(name, reason);
-        },
-        (at) => {
-          if (owner === noteDraft.current)
-            setNoteUploading((prev) => prev.filter((u) => u !== chips[at]));
-        },
-      );
-      for (const file of stored) {
-        if (owner !== noteDraft.current || owner.has(file.hash)) {
-          if (file.url !== null) URL.revokeObjectURL(file.url);
-        } else {
-          owner.set(file.hash, file);
-        }
-      }
-      if (owner === noteDraft.current) setNoteFiles([...owner.values()]);
-    },
-    [storeFiles, addNoteRefusal],
-  );
-
-  const removeNoteFile = React.useCallback((hash: string): void => {
-    const files = noteDraft.current;
-    const file = files.get(hash);
-    if (!file) return;
-    if (file.url !== null) URL.revokeObjectURL(file.url);
-    files.delete(hash);
-    setNoteFiles([...files.values()]);
-  }, []);
-
-  const attachFiles = React.useCallback(
-    async (files: FileList | readonly File[]): Promise<void> => {
-      const chips = Array.from(files).map((f, i) => ({ id: `u${i}`, name: f.name, bytes: f.size }));
-      setUploading((prev) => [...prev, ...chips]);
-      const stored = await storeFiles(files, addRefusal, (at) => {
-        const id = `u${at}`;
-        setUploading((prev) => prev.filter((u) => u.id !== id));
-      });
-      setAttached((prev) => [
-        ...prev,
-        ...stored.filter((a) => !prev.some((p) => p.hash === a.hash)),
-      ]);
-    },
-    [storeFiles, addRefusal],
-  );
-
-  /** Take it off the message. The bytes stay in the record - nothing removes
-   * anything from a record - and this is the message forgetting it. */
-  const removeAttachment = React.useCallback((hash: string): void => {
-    setAttached((prev) => {
-      // The object URL holds the bytes in the page until it is revoked.
-      const going = prev.find((a) => a.hash === hash);
-      if (going?.url !== null && going?.url !== undefined) URL.revokeObjectURL(going.url);
-      return prev.filter((a) => a.hash !== hash);
-    });
-  }, []);
-
   const save = React.useCallback(async (): Promise<void> => {
     if (doc === null || token === null || dead || snapshot.current === null) return;
     if (savingRef.current) return;
@@ -3605,19 +3420,20 @@ const App = (): React.ReactElement => {
     };
   }, [doc, sentNotes, token, conversationId]);
 
+  const hasChatFiles = attached.length > 0 || uploading.length > 0;
   const onNew = React.useCallback(
     async (m: { content: readonly { type: string; text?: string }[] }): Promise<void> => {
       const text = m.content
         .filter((p) => p.type === "text")
         .map((p) => p.text ?? "")
         .join("");
-      if (text.trim() === "" || token === null || dead) {
+      if (text.trim() === "" || token === null || dead || hasChatFiles) {
         composerRestore.current?.setText(text);
         return;
       }
       await performSubmission(text);
     },
-    [token, dead, performSubmission],
+    [token, dead, hasChatFiles, performSubmission],
   );
 
   // A save is an artifact version entry, not an input, so it is not in the
@@ -4464,11 +4280,7 @@ const App = (): React.ReactElement => {
                                         key={r.id}
                                         name={r.name}
                                         reason={r.reason}
-                                        onDismiss={() =>
-                                          setNoteRefusals((prev) =>
-                                            prev.filter((x) => x.id !== r.id),
-                                          )
-                                        }
+                                        onDismiss={() => dismissNoteRefusal(r.id)}
                                       />
                                     ))}
                                   </div>
@@ -4629,9 +4441,7 @@ const App = (): React.ReactElement => {
                           onAttach={(files) => void attachFiles(files)}
                           onAttachFiles={(files) => void attachFiles(files)}
                           onRemoveAttachment={removeAttachment}
-                          onDismissRefusal={(id) =>
-                            setRefusals((prev) => prev.filter((r) => r.id !== id))
-                          }
+                          onDismissRefusal={dismiss}
                           driver={driver}
                           driverPreference={driverPreference}
                           driverChoices={driverChoices}

@@ -21,6 +21,7 @@ for (const scenario of [
   "change during capture",
   "cancel during capture",
   "late version",
+  "chat files",
 ]) {
   test(`mounted editor: ${scenario}`, () => {
     const result = spawnSync("node", ["--input-type=module", "-", scenario], {

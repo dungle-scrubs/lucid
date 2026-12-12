@@ -85,8 +85,17 @@ Object.assign(globalThis, {
         return Response.json({ error: "busy" }, { status: 409 });
       return Response.json({ version: ++latest, supersededSince: true });
     }
+    if (path.includes("/attachments/"))
+      return new Response("data", { headers: { "content-type": "image/png" } });
     if (path.endsWith("/attachments")) {
       await upload.promise;
+      if (scenario === "chat files")
+        return Response.json({
+          hash: "a".repeat(64),
+          bytes: 4,
+          name: "paper.png",
+          contentType: "image/png",
+        });
       return Response.json({
         hash: "a".repeat(64),
         bytes: 4,
@@ -128,8 +137,70 @@ await act(async () => {
 const frame = document.querySelector<HTMLIFrameElement>(".doc-frame");
 assert.ok(frame?.contentWindow);
 const editor = editorFrame(frame);
+async function chatFiles() {
+  const live = new Set<string>();
+  let count = 0;
+  URL.createObjectURL = () => {
+    const url = `blob:image-${++count}`;
+    live.add(url);
+    return url;
+  };
+  URL.revokeObjectURL = (url) => {
+    live.delete(url);
+  };
+  const input = document.querySelector<HTMLInputElement>('.composer input[type="file"]');
+  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
+  const form = document.querySelector("form.composer");
+  assert.ok(input && box && form);
+  const file = new w.File(["data"], "paper.png", { type: "image/png" });
+  const attach = () =>
+    act(async () => {
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      input.dispatchEvent(new w.Event("change", { bubbles: true }));
+    });
+  const send = () =>
+    act(async () => {
+      form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+    });
+  const message = "Look at this image";
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
+      box,
+      message,
+    );
+    box.dispatchEvent(new w.Event("input", { bubbles: true }));
+  });
+  await attach();
+  await send();
+  assert.equal(inputs.length, 0, "do not send during upload");
+  assert.equal(box.value, message);
+  await act(async () => upload.resolve());
+  await attach();
+  assert.ok(document.querySelector('.attached [role="status"]')?.textContent?.includes("Remove"));
+  assert.equal(document.querySelectorAll(".attached .imgchip").length, 1);
+  const preview = document.querySelector<HTMLImageElement>(".attached img");
+  assert.ok(preview && live.has(preview.src));
+  assert.equal(live.size, 1);
+  await act(async () => {
+    box.dispatchEvent(
+      new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  });
+  await send();
+  assert.equal(inputs.length, 0, "do not send without the attached file");
+  assert.equal(box.value, message);
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>(".attached .imgchip button")?.click(),
+  );
+  assert.equal(live.size, 0);
+  assert.ok(!document.querySelector(".attached"));
+  await send();
+  assert.equal(inputs.length, 1);
+  assert.equal(JSON.parse(inputs[0] ?? "{}").text, message);
+}
 try {
-  if (
+  if (scenario === "chat files") await chatFiles();
+  else if (
     scenario === "cancel" ||
     scenario === "late upload" ||
     scenario === "change during capture" ||
