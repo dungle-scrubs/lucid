@@ -1,6 +1,6 @@
 # RFC 37 - Files on chat messages
 
-Status: proposed
+Status: accepted for implementation after the second review
 
 A reader who attaches a file and types a message should be able to send both. Today the browser stores bytes but refuses that send. A successful send means Lucid recorded the message and its references. Whether an agent opens a copy depends on its tools.
 
