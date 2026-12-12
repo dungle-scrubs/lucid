@@ -13,6 +13,9 @@ import type { HandoffRequest } from "./handoff-request.js";
 import type { Conversations } from "./record-addressing.js";
 import { commandRecordDir, conversations } from "./record-addressing.js";
 
+const FILE_CONTINUATION_CONFLICT =
+  "This continuation ID belongs to a message with files. Check the saved message before starting another task.";
+
 export interface HandoffResult {
   readonly artifactUrl: string;
   readonly continuation: {
@@ -149,7 +152,9 @@ export async function runHandoff(
         );
       if (firstInput.files || firstInput.text !== request.continuation.text)
         throw new HubError(
-          "This continuation ID was used with different text. Use a new creation ID.",
+          firstInput.files
+            ? FILE_CONTINUATION_CONFLICT
+            : "This continuation ID was used with different text. Use a new creation ID.",
           "E-HUB-02",
           409,
         );
@@ -217,7 +222,9 @@ export async function runHandoff(
           .transcript.inputs.find((input) => input.id === request.continuation.inputId);
         if (!receipt || receipt.files || receipt.text !== request.continuation.text)
           throw new HubError(
-            "This continuation ID was used with different text. Use a new input ID.",
+            receipt?.files
+              ? FILE_CONTINUATION_CONFLICT
+              : "This continuation ID was used with different text. Use a new input ID.",
             "E-HUB-02",
             409,
           );

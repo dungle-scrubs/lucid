@@ -9,6 +9,7 @@ import { HubError } from "../../src/protocol/hub-errors.js";
 import { openWriter } from "../../src/store/conversation-host.js";
 import { managedCandidates } from "../../src/store/managed-readiness.js";
 import { presenceHeld } from "../../src/store/presence.js";
+import { chatUploads } from "../helpers/chat-files.js";
 
 const requestFile = (dir: string, overrides: Record<string, unknown> = {}) => {
   const path = join(dir, "handoff.json");
@@ -483,3 +484,40 @@ test("a changed-settings retry from a real CLI process fails as JSON, not prose"
     rmSync(root, { recursive: true, force: true });
   }
 }, 30000);
+
+test("a file message cannot stand in for an interrupted text-only handoff", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-handoff-"));
+  try {
+    const records = join(root, "records");
+    const parsed = parseHandoffRequest(await readHandoffRequest(requestFile(root)));
+    const catalog = conversations(records);
+    const { createWithReceipt } = await import("../../src/store/creation.js");
+    const shell = await createWithReceipt(
+      catalog.rootDir,
+      String(parsed.creationId),
+      { settings: parsed.settings, workingDirectory: parsed.workingDirectory, handoff: true },
+      async () => parsed.settings,
+      catalog.discoveryIndex,
+    );
+    const dir = catalog.dirFor(shell.conversationId);
+    const host = openWriter(dir);
+    try {
+      expect((await host.writeArtifact({ ...parsed.artifact, author: "agent" })).verdict).toBe(
+        "accepted",
+      );
+      const { files } = chatUploads(dir);
+      const { inputId, text } = parsed.continuation;
+      expect(host.acceptInput({ id: inputId, text, mode: "queue", files }).verdict).toBe(
+        "accepted",
+      );
+    } finally {
+      host.close();
+    }
+    await expect(runHandoff(parsed, records)).rejects.toMatchObject({
+      code: "E-HUB-02",
+      message: expect.stringContaining("files"),
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -11,7 +11,7 @@ import {
 } from "../../src/store/conversation-host.js";
 import { replaceSettings } from "../../src/store/settings.js";
 import { createConversationRecord } from "../../src/store/store.js";
-import { chatUploads } from "../helpers/chat-files.js";
+import { chatUploads, quotedNote } from "../helpers/chat-files.js";
 
 const driver = {
   harness: "claude",
@@ -1320,7 +1320,7 @@ for (const state of ["available", "missing", "changed"]) {
       const { files, check } = chatUploads(f.host.dir);
       const [original] = files;
       if (!original) throw Error("Missing test upload");
-      const text = "Read both files";
+      const text = quotedNote;
       const message = { id: "file-input", mode: "queue" as const, text, files };
       expect(f.host.acceptInput(message).verdict).toBe("accepted");
       const path = join(f.host.dir, "files", original.hash);

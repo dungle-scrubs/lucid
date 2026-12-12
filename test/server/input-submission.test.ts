@@ -275,6 +275,9 @@ test("a lost chat receipt reopens with the original files and refuses changed re
     };
     expect(transcript.lines[0]).toMatchObject({ files, text });
     expect(transcript.lines[0]).not.toHaveProperty("batch");
+    const catalog = await fetch(`${url()}/artifacts`, { headers: headers() });
+    expect(catalog.ok).toBe(true);
+    expect(await catalog.json()).toEqual({ artifacts: [], notes: {} });
     const host = createConversationHost(paths.dir, {
       now: () => 1,
       presence: () => undefined,

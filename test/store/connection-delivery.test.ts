@@ -31,7 +31,7 @@ import {
 import { acquirePresence, type PresenceHandle, presenceHeld } from "../../src/store/presence.js";
 import { replaceLocation } from "../../src/store/settings.js";
 import { createConversationRecord } from "../../src/store/store.js";
-import { chatUploads } from "../helpers/chat-files.js";
+import { chatUploads, quotedNote } from "../helpers/chat-files.js";
 import { attach } from "../protocol/helpers.js";
 
 interface BoundFixture {
@@ -5481,7 +5481,7 @@ test("native chat files require explicit support in pending input and history", 
     const { files, check } = chatUploads(f.paths.dir);
     const [original] = files;
     if (!original) throw Error("Missing test upload");
-    const chat = { id: "chat", mode: "queue" as const, text: "Read both files", files };
+    const chat = { id: "chat", mode: "queue" as const, text: quotedNote, files };
     const accepted = f.host.acceptInput(chat);
     expect(accepted.verdict).toBe("accepted");
     f.controls.registration = { ...f.controls.registration, owner };
@@ -5511,6 +5511,7 @@ test("native chat files require explicit support in pending input and history", 
       const result = prepareNativeFeedback(f.host, id, { ...transport, files: "local" });
       if (result.kind !== "ready") throw Error(result.message);
       try {
+        if (id === "chat") expect(result.payload).toContain(quotedNote);
         check(result.payload, "chat");
       } finally {
         result.discard();
