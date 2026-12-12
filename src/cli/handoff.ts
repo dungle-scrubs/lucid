@@ -130,37 +130,45 @@ export async function runHandoff(
         409,
       );
     const inputs = host.snapshot().transcript.inputs;
-    const priorInput = inputs.find((input) => input.id === request.continuation.inputId);
-    if (!priorInput) {
-      if (inputs.length > 0)
+    const firstInput = inputs[0];
+    if (request.conversationId !== undefined) {
+      if (inputs.some((input) => input.id === request.continuation.inputId))
+        throw new HubError(
+          "Continuation refused (input-id-reused). Use a new input ID for this conversation.",
+          "E-HUB-02",
+          409,
+        );
+    } else if (firstInput) {
+      // A creation key covers the initial task. Later conversation inputs
+      // and versions cannot serve as receipts for that creation.
+      if (firstInput.id !== request.continuation.inputId)
         throw new HubError(
           "This handoff was retried with a different continuation. Reconcile the request and retry with a fresh creation ID.",
           "E-HUB-02",
           409,
         );
-    } else if (priorInput.text !== request.continuation.text)
-      throw new HubError(
-        "This continuation ID was used with different text. Use a new input ID.",
-        "E-HUB-02",
-        409,
-      );
-    else {
-      // The continuation alone cannot prove that this version was published.
-      if (!priorArtifact)
+      if (firstInput.text !== request.continuation.text)
         throw new HubError(
-          "This retry names a document version missing from the record. Check the request or use a new creation ID.",
+          "This continuation ID was used with different text. Use a new creation ID.",
           "E-HUB-02",
           409,
         );
-      // Byte-identical retry, or an existing record already holding this
-      // exact input: nothing to append. Report the existing receipt as
-      // already present rather than queued.
+      const header = host
+        .artifactVersions()
+        .get(request.artifact.artifactId)
+        ?.get(request.artifact.version);
+      if (!priorArtifact || !header || header.afterSeq >= firstInput.seq)
+        throw new HubError(
+          "This document version was not published before the first task. Check the request or use a new creation ID.",
+          "E-HUB-02",
+          409,
+        );
       host.close();
       closed = true;
       presence.release();
       return {
         artifactUrl: artifactUrl(request.serverUrl, id, request.artifact.artifactId),
-        continuation: { idempotent: true, inputId: priorInput.id, seq: priorInput.seq },
+        continuation: { idempotent: true, inputId: firstInput.id, seq: firstInput.seq },
         conversationId: id,
         publication: { status: "published", version: priorArtifact.version },
       };

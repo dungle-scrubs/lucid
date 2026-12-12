@@ -106,6 +106,72 @@ test("concurrent handoffs with one creation ID accept only one continuation", as
   }
 });
 
+test("an existing conversation accepts a fresh continuation without changing the creation receipt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-handoff-"));
+  try {
+    const records = join(root, "records");
+    const original = parseHandoffRequest(await readHandoffRequest(requestFile(root)));
+    const { conversationId } = await runHandoff(original, records);
+    const next = parseHandoffRequest(
+      await readHandoffRequest(
+        requestFile(root, {
+          creationId: undefined,
+          conversationId,
+          artifact: { ...original.artifact, version: 2 },
+          continuation: { inputId: "continue-2", text: "Review the revision." },
+        }),
+      ),
+    );
+    const second = await runHandoff(next, records);
+    expect(second.conversationId).toBe(conversationId);
+    expect(second.continuation).toMatchObject({ inputId: "continue-2", idempotent: false });
+    expect((await runHandoff(original, records)).continuation.idempotent).toBe(true);
+    await expect(runHandoff({ ...original, artifact: next.artifact }, records)).rejects.toThrow(
+      "document version",
+    );
+    await expect(
+      runHandoff({ ...original, continuation: next.continuation }, records),
+    ).rejects.toThrow("different continuation");
+    const host = openWriter(conversations(records).dirFor(conversationId));
+    try {
+      expect(host.readArtifact("walkthrough", 2)?.bytes).toBe(next.artifact.bytes);
+      expect(host.snapshot().transcript.inputs.map((input) => input.id)).toEqual([
+        "continue-1",
+        "continue-2",
+      ]);
+    } finally {
+      host.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an explicit conversation handoff refuses a reused input ID before publishing", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-handoff-"));
+  try {
+    const records = join(root, "records");
+    const original = parseHandoffRequest(await readHandoffRequest(requestFile(root)));
+    const { conversationId } = await runHandoff(original, records);
+    const existing = parseHandoffRequest(
+      await readHandoffRequest(requestFile(root, { creationId: undefined, conversationId })),
+    );
+    await expect(runHandoff(existing, records)).rejects.toThrow("input-id-reused");
+    await expect(
+      runHandoff({ ...existing, artifact: { ...existing.artifact, version: 2 } }, records),
+    ).rejects.toThrow("input-id-reused");
+    const host = openWriter(conversations(records).dirFor(conversationId));
+    try {
+      expect(host.readArtifact("walkthrough", 2)).toBeNull();
+      expect(host.snapshot().transcript.inputs).toHaveLength(1);
+    } finally {
+      host.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("identical retry returns the same conversation", async () => {
   const root = mkdtempSync(join(tmpdir(), "lucid-handoff-"));
   try {
