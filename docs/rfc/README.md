@@ -1,5 +1,7 @@
 # Active RFCs
 
+RFC 37 proposes [files on chat messages](37_chat-files.rfc.md).
+
 RFC 32 drafts [any-session handoff to Lucid](32_any-session-handoff-to-lucid.rfc.md).
 It is a draft: any plain session supplies artifact plus continuation text, one local command creates the record and attaches, and the source holds through a 30-minute review window.
 
@@ -77,7 +79,7 @@ settings`). Its proposal and v1 review, and its earlier draft numbered 27,
 are preserved in commit `8b2df59`; current contracts live in
 [drivers](../drivers.md) for the store source and served choices.
 
-The highest allocated RFC number is **36**. The next RFC is **37**.
+The highest allocated RFC number is **37**. The next RFC is **38**.
 RFC 24 was allocated to Claude startup compatibility; RFC 25 is allocated to
 automatic recovery in concurrent work. Their numbers remain reserved.
 Never reset numbering because completed files have been removed. Before
