@@ -90,7 +90,7 @@ Object.assign(globalThis, {
       return new Response("data", { headers: { "content-type": "image/png" } });
     if (path.endsWith("/attachments")) {
       await upload.promise;
-      if (scenario === "chat files")
+      if (scenario === "chat files" || scenario === "chat warning")
         return Response.json({
           hash: "a".repeat(64),
           bytes: 4,
@@ -164,13 +164,37 @@ async function chatFiles() {
       form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
     });
   const message = "Look at this image";
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
-      box,
-      message,
+  const typeMessage = (text: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
+        box,
+        text,
+      );
+      box.dispatchEvent(new w.Event("input", { bubbles: true }));
+    });
+  const removeImage = () =>
+    act(async () =>
+      document.querySelector<HTMLButtonElement>(".attached .imgchip button")?.click(),
     );
-    box.dispatchEvent(new w.Event("input", { bubbles: true }));
-  });
+  if (scenario === "chat warning") {
+    assert.ok(!warning());
+    await typeMessage(message);
+    assert.ok(warning(), "warn before losing the text");
+    await typeMessage("");
+    assert.ok(!warning());
+    await attach();
+    assert.ok(warning(), "warn while only an upload is pending");
+    // Separate picks of the same file can finish at the same time.
+    await attach();
+    await act(async () => upload.resolve());
+    assert.ok(warning(), "warn when only a file is attached");
+    assert.equal(live.size, 1);
+    await removeImage();
+    assert.equal(live.size, 0);
+    assert.ok(!warning());
+    return;
+  }
+  await typeMessage(message);
   await attach();
   await send();
   assert.equal(inputs.length, 0, "do not send during upload");
@@ -182,6 +206,7 @@ async function chatFiles() {
   const preview = document.querySelector<HTMLImageElement>(".attached img");
   assert.ok(preview && live.has(preview.src));
   assert.equal(live.size, 1);
+  assert.equal(count, 1, "no second thumbnail for an already attached file");
   await act(async () => {
     box.dispatchEvent(
       new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
@@ -190,9 +215,7 @@ async function chatFiles() {
   await send();
   assert.equal(inputs.length, 0, "do not send without the attached file");
   assert.equal(box.value, message);
-  await act(async () =>
-    document.querySelector<HTMLButtonElement>(".attached .imgchip button")?.click(),
-  );
+  await removeImage();
   assert.equal(live.size, 0);
   assert.ok(!document.querySelector(".attached"));
   await send();
@@ -200,7 +223,7 @@ async function chatFiles() {
   assert.equal(JSON.parse(inputs[0] ?? "{}").text, message);
 }
 try {
-  if (scenario === "chat files") await chatFiles();
+  if (scenario === "chat files" || scenario === "chat warning") await chatFiles();
   else if (
     scenario === "show newest" ||
     scenario === "pick older" ||
@@ -209,6 +232,7 @@ try {
     scenario === "cancel" ||
     scenario === "late upload" ||
     scenario === "change during capture" ||
+    scenario === "scroll during capture" ||
     scenario === "cancel during capture"
   ) {
     const select = (id: string) =>
@@ -244,7 +268,8 @@ try {
       await switchVersion();
       assert.ok(requested);
     }
-    await select("e1");
+    if (scenario === "scroll during capture") await act(async () => editor.selectFirst());
+    else await select("e1");
     const empty = warning();
     const attach = () =>
       act(async () => {
@@ -357,6 +382,7 @@ try {
         await add();
         assert.ok(resume);
         if (scenario === "cancel during capture") await cancel();
+        else if (scenario === "scroll during capture") await act(async () => editor.scroll());
         else await attach();
         source.postMessage = post;
         await act(async () => resume?.());

@@ -23,6 +23,8 @@ for (const scenario of [
   "late version",
   "settled save",
   "chat files",
+  "chat warning",
+  "scroll during capture",
   "show newest",
   "pick older",
   "empty click",

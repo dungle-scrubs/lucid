@@ -25,6 +25,7 @@ import {
   getExternalStoreMessage,
   MessagePrimitive,
   ThreadPrimitive,
+  useComposer,
   useExternalStoreRuntime,
   useMessage,
 } from "@assistant-ui/react";
@@ -1406,7 +1407,7 @@ const DocumentFrame = ({
 }: {
   conversationId: string;
   doc: Doc;
-  onSelection: (ids: readonly string[], rect: SelectionRect | null) => void;
+  onSelection: (ids: readonly string[], rect: SelectionRect | null, positionOnly: boolean) => void;
   /** Handed the frame's answer to a capture request. */
   capture: React.MutableRefObject<((ids: readonly string[]) => Promise<CapturedSpot[]>) | null>;
   /** Handed the frame's answer to a snapshot request: the document as it now
@@ -1668,7 +1669,7 @@ const DocumentFrame = ({
       if (!Array.isArray(m.ids)) return;
       if (!m.ids.every((id) => typeof id === "string" && ELEMENT_ID.test(id))) return;
 
-      onSelection(m.ids as string[], readRect(m.rect));
+      onSelection(m.ids as string[], readRect(m.rect), m.positionOnly === true);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -1843,6 +1844,21 @@ const Dialog = ({
       </div>
     </div>
   );
+};
+
+const DraftCloseWarning = ({ pending }: { pending: boolean }) => {
+  const hasChatText = useComposer((state) => state.text.trim() !== "");
+  const warnOnClose = pending || hasChatText;
+  React.useEffect(() => {
+    if (!warnOnClose) return;
+    const ask = (e: BeforeUnloadEvent): void => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [warnOnClose]);
+
+  return null;
 };
 
 const App = (): React.ReactElement => {
@@ -2309,24 +2325,7 @@ const App = (): React.ReactElement => {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // Navigation drops every version's local note queue as well as the
-  // current draft. A selection alone has no work to lose.
   const hasNoteDraft = draft.trim() !== "" || noteFiles.length > 0 || noteUploading.length > 0;
-  const warnOnClose =
-    edited ||
-    comparisonDraft !== null ||
-    recoveryLocked ||
-    hasNoteDraft ||
-    Object.values(notesByVersion).some((queue) => queue.length > 0);
-  React.useEffect(() => {
-    if (!warnOnClose) return;
-    const ask = (e: BeforeUnloadEvent): void => {
-      e.preventDefault();
-    };
-    window.addEventListener("beforeunload", ask);
-    return () => window.removeEventListener("beforeunload", ask);
-  }, [warnOnClose]);
-
   // Pressed anywhere in the page. The frame catches its own and posts them
   // out, so both work with the caret in the document too.
   const onHotkey = React.useCallback((_which: "send-queue"): void => {
@@ -2349,7 +2348,13 @@ const App = (): React.ReactElement => {
   }, [onHotkey]);
 
   const onSelected = React.useCallback(
-    (ids: readonly string[], rect: SelectionRect | null): void => {
+    (ids: readonly string[], rect: SelectionRect | null, positionOnly: boolean): void => {
+      // Scrolling moves the box without changing the target of a pending capture.
+      // A fresh selection can pick different words in the very same element.
+      if (positionOnly) {
+        setSelRect(rect);
+        return;
+      }
       // Clicking a part of the document that is not addressable empties the
       // selection. With something already typed that threw the words away
       // and closed the box, with no undo. Backing out is Cancel or Escape;
@@ -3438,6 +3443,15 @@ const App = (): React.ReactElement => {
   }, [doc, sentNotes, token, conversationId]);
 
   const hasChatFiles = attached.length > 0 || uploading.length > 0;
+  // Navigation drops every version's local queue. A bare selection can be lost safely.
+  const hasPendingWork =
+    hasChatFiles ||
+    edited ||
+    comparisonDraft !== null ||
+    recoveryLocked ||
+    hasNoteDraft ||
+    Object.values(notesByVersion).some((queue) => queue.length > 0);
+
   const onNew = React.useCallback(
     async (m: { content: readonly { type: string; text?: string }[] }): Promise<void> => {
       const text = m.content
@@ -3771,6 +3785,7 @@ const App = (): React.ReactElement => {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <DraftCloseWarning pending={hasPendingWork} />
       <Resolutions.Provider value={resolutions}>
         <ChatRefs.Provider value={chatRefs}>
           <FocusSpot.Provider value={goToSpot}>

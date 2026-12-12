@@ -5,6 +5,7 @@ import { JSDOM } from "jsdom";
 export function editorFrame(frame: HTMLIFrameElement) {
   const source = frame.contentWindow;
   if (!source) throw Error("No document window");
+  const clicks: EventListener[] = [];
   let input: EventListener | undefined;
   const dom = new JSDOM(frame.srcdoc, {
     runScripts: "dangerously",
@@ -13,6 +14,7 @@ export function editorFrame(frame: HTMLIFrameElement) {
       child.document.addEventListener = (...args: Parameters<Document["addEventListener"]>) => {
         const [type, listener] = args;
         if (type === "input" && typeof listener === "function") input = listener;
+        if (type === "click" && typeof listener === "function") clicks.push(listener);
         add(...args);
       };
       child.postMessage = (data: unknown) => {
@@ -27,6 +29,22 @@ export function editorFrame(frame: HTMLIFrameElement) {
     );
   };
   return {
+    selectFirst() {
+      source.postMessage({ source: "lucid-artifact", kind: "mode", mode: "annotate" }, "*");
+      const target = child.document.querySelector("p");
+      if (!target) throw Error("Missing selection target");
+      target.getBoundingClientRect = () => new child.DOMRect(10, 10, 60, 15);
+      for (const listener of clicks)
+        listener.call(child.document, {
+          target,
+          isTrusted: true,
+          preventDefault() {},
+        } as unknown as Event);
+    },
+    scroll() {
+      child.dispatchEvent(new child.Event("scroll"));
+      child.dispatchEvent(new child.Event("resize"));
+    },
     type(index: number, text: string) {
       const target = child.document.querySelectorAll("p")[index];
       if (!target || !input) throw Error("Missing editable paragraph or listener");
