@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServe } from "../../src/cli/serve.js";
@@ -263,8 +263,8 @@ test("a lost chat receipt reopens with the original files and refuses changed re
       },
     });
     expect((await first.submit(text, undefined, files)).status).toBe("uncertain");
-    expect(receipt).toEqual({ inputId: "chat-file", seq: 1, verdict: "accepted" });
     expect(JSON.parse(sent[0] ?? "null")).toEqual({ id: "chat-file", chat: { text, files } });
+    expect(receipt).toEqual({ inputId: "chat-file", seq: 1, verdict: "accepted" });
     await server.close();
     server = await startServe({ rootDir: root, port: 0 });
     const restored = createInputSubmission(options);
@@ -324,6 +324,12 @@ test("a lost chat receipt reopens with the original files and refuses changed re
         verdict: "refused",
       });
     }
+    writeFileSync(join(paths.dir, "files", original.hash), Buffer.alloc(original.bytes));
+    const changed = await post(JSON.stringify({ id: "changed", chat: { text, files } }));
+    expect(await changed.json()).toMatchObject({
+      verdict: "refused",
+      error: expect.stringContaining("unavailable"),
+    });
     expect(viewConversation(paths.dir).transcript.inputs).toHaveLength(1);
   } finally {
     await server.close();

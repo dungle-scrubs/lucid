@@ -244,8 +244,7 @@ const validEntry = (raw: unknown): raw is Envelope => {
 };
 
 /** Narrow an envelope-valid entry to a source this build knows how to
- * fold. The payload is trusted exactly as far as `applyEntry` re-checks
- * it - the same contract the pre-P1 guard had. */
+ * fold. Each known source is validated when the fold processes it. */
 const knownEntry = (e: Envelope): e is LogEntry =>
   (ENTRY_SOURCES as readonly string[]).includes(e.src);
 
@@ -590,6 +589,20 @@ const applyArtifactMeta = (raw: unknown, titles: Map<string, string>): void => {
   // carrying it folds exactly as one without it.
 };
 
+type ManagedEntry = Extract<LogEntry, { src: "managed-input" }>;
+
+function coerceManagedEntry(entry: ManagedEntry): ManagedEntry {
+  if (entry.input && entry.intent?.kind === "requested" && entry.intent.attempt === 0) {
+    if (entry.payloadVersion === 1 && !Object.hasOwn(entry.input, "files")) return entry;
+    if (entry.payloadVersion === 2 && entry.input.mode === "queue") {
+      // Use the same field order for receipts and context digests as on initial acceptance.
+      const files = parseChatFiles(entry.input.files);
+      if (files) return { ...entry, input: { ...entry.input, files } };
+    }
+  }
+  throw new StoreError("corrupt-log", "Unsupported managed input payload");
+}
+
 const applyEntry = (
   state: ChannelState,
   entry: Extract<
@@ -631,17 +644,6 @@ const applyEntry = (
     case "input":
       return { result: enqueueInput(state, entry.input, entry.at), frame: null };
     case "managed-input":
-      if (
-        !entry.input ||
-        (entry.payloadVersion === 1
-          ? Object.hasOwn(entry.input, "files")
-          : entry.payloadVersion !== 2 ||
-            entry.input?.mode !== "queue" ||
-            !parseChatFiles(entry.input.files)) ||
-        entry.intent?.kind !== "requested" ||
-        entry.intent.attempt !== 0
-      )
-        throw new StoreError("corrupt-log", "Unsupported managed input payload");
       return { result: enqueueManagedInput(state, entry.input, entry.at), frame: null };
     case "credit":
       return { result: grantCredit(state, entry.tokens, entry.at), frame: null };
@@ -886,7 +888,8 @@ const walk = (
             }
           }
         } else {
-          const { result, frame } = applyEntry(state, parsed, secret);
+          const entry = parsed.src === "managed-input" ? coerceManagedEntry(parsed) : parsed;
+          const { result, frame } = applyEntry(state, entry, secret);
           if (result.verdict !== "accepted") {
             // lucid appends only entries its own reducer accepted, so a
             // refused FRAME or CREDIT entry is log/reducer disagreement -
@@ -909,7 +912,7 @@ const walk = (
               parsed.namingEligible === true
             )
               namingEligible = true;
-            collectTranscript(transcript, parsed as LogEntry, frame, result);
+            collectTranscript(transcript, entry, frame, result);
             state = result.state;
             entries += 1;
             if (collectFrom !== undefined && offset >= collectFrom && result.effects.length > 0)

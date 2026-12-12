@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseChatFiles } from "../../src/protocol/chat-files.js";
-import { viewConversation } from "../../src/store/conversation-host.js";
+import { openWriter, viewConversation } from "../../src/store/conversation-host.js";
 import { createConversationRecord } from "../../src/store/store.js";
+import { renderLines } from "../../src/tui/render.js";
+import { buildView } from "../../src/tui/view.js";
+import { chatUploads } from "../helpers/chat-files.js";
 
 const file = {
   hash: "a".repeat(64),
@@ -59,6 +62,67 @@ test("a malformed file input cannot reopen as a text message", () => {
       expect(() => viewConversation(paths.dir)).toThrow("Unsupported managed input payload");
     }
   } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("a reopened chat receipt ignores JSON field order and preserves the context digest", () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-chat-replay-"));
+  const { paths } = createConversationRecord(root, "example");
+  const { files } = chatUploads(paths.dir);
+  const input = { id: "example", mode: "queue" as const, text: "Read both", files };
+  let host = openWriter(paths.dir);
+  try {
+    const result = host.acceptInput(input);
+    expect(result.verdict).toBe("accepted");
+    const digest = host.captureDispatch(input.id, 0).context.digest;
+    host.close();
+    // Reserialize the recorded references without changing the order of the files.
+    const log = readFileSync(paths.logPath, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((row) => {
+        const entry = JSON.parse(row);
+        if (entry.src === "managed-input")
+          entry.input.files = files.map(({ contentType, name, bytes, hash }) => ({
+            contentType,
+            name,
+            bytes,
+            hash,
+          }));
+        return JSON.stringify(entry);
+      });
+    writeFileSync(paths.logPath, `${log.join("\n")}\n`);
+    host = openWriter(paths.dir);
+    expect(host.acceptInput(input)).toEqual(result);
+    expect(host.captureDispatch(input.id, 0).context.digest).toBe(digest);
+    expect(host.transcript().inputs).toHaveLength(1);
+  } finally {
+    host.close();
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("terminal history shows each chat filename below the original message", () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-chat-terminal-"));
+  const { paths } = createConversationRecord(root, "example");
+  const host = openWriter(paths.dir);
+  try {
+    const { files } = chatUploads(paths.dir);
+    expect(
+      host.acceptInput({ id: "example", mode: "queue", text: "Read both", files }).verdict,
+    ).toBe("accepted");
+    const { transcript } = viewConversation(paths.dir);
+    const lines = renderLines(
+      buildView({ transcript, status: host.status(), rung: "watch", draft: "" }),
+    );
+    expect(lines[0]).toContain("Read both");
+    expect(lines.slice(1, 3).map((line) => line.trim())).toEqual([
+      "Attached file · same.data",
+      "Attached file · same.data",
+    ]);
+  } finally {
+    host.close();
     rmSync(root, { force: true, recursive: true });
   }
 });

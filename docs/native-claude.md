@@ -95,8 +95,13 @@ has been read in order to its end, and with `context-missing` when the copy
 is gone. A refusal or failure response is always recorded. The copy is
 removed when the response is recorded.
 
+Lucid’s Claude Code listener cannot deliver attached files. Lucid refuses new chat
+messages with files while the conversation requires this connection.
+The browser keeps the draft. Remove the files to send text alone, or use
+a managed conversation to send the files.
+
 Feedback stays saved and held when its own text exceeds the limit, or when
-the conversation includes attached files. If a listen ends with feedback
+the conversation already includes attached files. If a listen ends with feedback
 held, the Stop hook shows why in the terminal. An offer the session
 received but never answered blocks later delivery for that conversation
 until the same session records a response.

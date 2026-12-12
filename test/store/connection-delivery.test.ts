@@ -5525,3 +5525,27 @@ test("native chat files require explicit support in pending input and history", 
     f.close();
   }
 });
+
+test("an attached legacy source cannot accept chat files as a plain text input", () => {
+  const f = boundFixture(false);
+  try {
+    f.acquire();
+    const source = attach({
+      conversationId: "feedback",
+      harness: "codex",
+      profile: "headless-turn",
+      secret: f.host.state().secret,
+    });
+    expect(f.host.handleFrame(JSON.stringify(source)).verdict).toBe("accepted");
+    const { files } = chatUploads(f.paths.dir);
+    expect(
+      f.host.acceptInput({ id: "new", mode: "queue", text: "Review both", files }),
+    ).toMatchObject({
+      verdict: "refused",
+      issue: expect.stringContaining("cannot receive files"),
+    });
+    expect(f.host.transcript().inputs).toHaveLength(0);
+  } finally {
+    f.close();
+  }
+});
