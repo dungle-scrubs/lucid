@@ -1013,7 +1013,7 @@ const Thread = ({
   invite: boolean;
   /** A version arrived underneath unsaved edits (3f): the collision card in
    * the conversation offers both answers, and neither destroys anything. */
-  collision: { readonly arrived: number; readonly next: number } | null;
+  collision: { readonly arrived: number; readonly next: number; readonly saving: boolean } | null;
   onSave: () => void;
   onShowWaiting: (arrived: number) => void;
   /** Files attached to the message being written, not yet sent. */
@@ -1119,17 +1119,26 @@ const Thread = ({
           {collision === null ? null : (
             <div className="card">
               <div className="card-title">
-                The agent wrote v{collision.arrived} while you were editing.
+                Version {collision.arrived} is available. You have unsaved edits.
               </div>
               <div className="card-body">
-                Your copy is held where it is. Both ways forward keep everything — no version is
-                ever destroyed.
+                Save your edits as a new version, or discard them to see v{collision.arrived}.
               </div>
               <div className="card-actions">
-                <button type="button" className="primary" onClick={onSave} disabled={sending}>
-                  {sending ? "Saving…" : `Save mine as v${collision.next}`}
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={onSave}
+                  disabled={collision.saving}
+                  aria-busy={collision.saving}
+                >
+                  Save mine as v{collision.next}
                 </button>
-                <button type="button" onClick={() => onShowWaiting(collision.arrived)}>
+                <button
+                  type="button"
+                  disabled={collision.saving}
+                  onClick={() => onShowWaiting(collision.arrived)}
+                >
                   Show v{collision.arrived}
                 </button>
               </div>
@@ -2105,6 +2114,8 @@ const App = (): React.ReactElement => {
   /** How many blocks the change touches, as the frame reports it. Names the
    * quantity in the discard dialog (6c: "Discard your three edits?"). */
   const [editedCount, setEditedCount] = React.useState(0);
+  const editRevision = React.useRef(0);
+  const savingRef = React.useRef(false);
   const [saving, setSaving] = React.useState(false);
   const [saved, setSaved] = React.useState<string | null>(null);
   const documentMode = useDocumentMode();
@@ -2137,6 +2148,9 @@ const App = (): React.ReactElement => {
   const [attached, setAttached] = React.useState<readonly Attached[]>([]);
   /** Files on the note being written. Separate from the composer's: a note is
    * about a spot, and its files are about that note. */
+  // Each draft owns its previews and in-flight uploads. A late result
+  // from a closed draft must never attach to the next note.
+  const noteDraft = React.useRef(new Map<string, Attached>());
   const [noteFiles, setNoteFiles] = React.useState<readonly Attached[]>([]);
   /** Files on their way to the store (4a state 3), composer and note box
    * separately - a chip belongs to the surface it was dropped on. */
@@ -2212,15 +2226,30 @@ const App = (): React.ReactElement => {
   const queueSendRef = React.useRef<(() => Promise<void>) | null>(null);
   draftRef.current = draft;
 
+  const releaseNoteFiles = React.useCallback(() => {
+    for (const file of noteDraft.current.values()) {
+      if (file.url !== null) URL.revokeObjectURL(file.url);
+    }
+    noteDraft.current = new Map();
+  }, []);
+  React.useEffect(() => releaseNoteFiles, [releaseNoteFiles]);
+  const resetNoteFiles = React.useCallback(() => {
+    releaseNoteFiles();
+    setNoteFiles([]);
+    setNoteUploading([]);
+    setNoteRefusals([]);
+  }, [releaseNoteFiles]);
+
   // Backing out. A selection with no way out of it was a dead end: the note
   // box stayed open over the document with nothing but Add note in it.
   const cancelNote = React.useCallback((): void => {
+    resetNoteFiles();
     setDraft("");
     setSelection([]);
     setSelRect(null);
     setRefusal(null);
     deselect.current?.();
-  }, []);
+  }, [resetNoteFiles]);
 
   /** How wide the conversation is. Null means it has never been dragged, and
    * the stylesheet's own share of the window stands. */
@@ -2384,11 +2413,18 @@ const App = (): React.ReactElement => {
       // selection. With something already typed that threw the words away
       // and closed the box, with no undo. Backing out is Cancel or Escape;
       // a stray click is not either of them.
-      if (ids.length === 0 && draftRef.current.trim() !== "") return;
+      if (
+        ids.length === 0 &&
+        (draftRef.current.trim() !== "" ||
+          noteFiles.length ||
+          noteUploading.length ||
+          noteRefusals.length)
+      )
+        return;
       setSelection(ids);
       setSelRect(ids.length === 0 ? null : rect);
     },
-    [],
+    [noteFiles.length, noteUploading.length, noteRefusals.length],
   );
 
   // Selecting something in the document is the start of writing about it,
@@ -2408,7 +2444,7 @@ const App = (): React.ReactElement => {
    * to patch the document in place. */
   const pending = selection.length > 0 || draft.trim() !== "" || notes.length > 0 || edited;
   const pendingRef = React.useRef(false);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     pendingRef.current = pending;
   }, [pending]);
   const setNotes = React.useCallback(
@@ -2656,7 +2692,9 @@ const App = (): React.ReactElement => {
           if (entry.latest > target) setWaiting(entry.latest);
           return;
         }
-        if (pinned === null && pendingRef.current && shown.current !== "" && !forceFollow) {
+        const holdForWork = () =>
+          pinned === null && pendingRef.current && shown.current !== "" && !forceFollow;
+        if (holdForWork()) {
           // Nothing pinned, but there is work in progress: say a newer
           // version exists and wait to be asked. `forceFollow` is that asking.
           setWaiting(entry.latest);
@@ -2673,7 +2711,12 @@ const App = (): React.ReactElement => {
           );
           if (!alive || !one.ok) return;
           const fetched = (await one.json()) as Doc;
-          if (!alive) return;
+          if (!alive || comparingRef.current !== null) return;
+          // A draft can start while the version is downloading.
+          if (holdForWork()) {
+            setWaiting(entry.latest);
+            return;
+          }
           shown.current = want;
 
           // Follow the reader's place into the version being taken up (#180).
@@ -2727,6 +2770,7 @@ const App = (): React.ReactElement => {
           // A note addresses an element in the render it was made against,
           // so the selection and the draft do not carry across. Notes do:
           // they are held per version, and coming back finds them.
+          resetNoteFiles();
           setSelection([]);
           setSelRect(null);
           setDraft("");
@@ -2750,7 +2794,7 @@ const App = (): React.ReactElement => {
       alive = false;
       window.clearInterval(id);
     };
-  }, [token, dead, conversationId, pinned, wantArtifact, forceFollow]);
+  }, [token, dead, conversationId, pinned, wantArtifact, forceFollow, resetNoteFiles]);
 
   /** A restore waiting to be confirmed. Holding the version rather than a
    * boolean means the confirmation can name what it is about to do. */
@@ -2806,7 +2850,13 @@ const App = (): React.ReactElement => {
 
   const addNote = React.useCallback(async (): Promise<void> => {
     const text = draft.trim();
-    if (text === "" || selection.length === 0 || capture.current === null) return;
+    if (
+      text === "" ||
+      selection.length === 0 ||
+      capture.current === null ||
+      noteUploading.length > 0
+    )
+      return;
     // RFC-07 R10. Refused before anything is captured: what is queued stays
     // queued, and what was typed stays in the box to send after this one goes.
     // Belt as well as braces: the frame stops sending selections on a
@@ -2821,8 +2871,9 @@ const App = (): React.ReactElement => {
     // What was on screen where the note points, captured now. A reference
     // would have to be resolved later, against a document that may have
     // changed by then.
+    const owner = noteDraft.current;
     const spots = await capture.current(selection);
-    if (spots.length === 0) return;
+    if (owner !== noteDraft.current || spots.length === 0) return;
     // Three ways of finding each spot again, written now, against the
     // version being annotated — the same bytes the snapshot guard will
     // verify before any of them is trusted later.
@@ -2863,13 +2914,19 @@ const App = (): React.ReactElement => {
         },
       ],
     }));
-    setNoteFiles([]);
-    setDraft("");
-    setSelection([]);
-    setSelRect(null);
-    setRefusal(null);
-    deselect.current?.();
-  }, [draft, selection, notes, docKey, doc, messages.length, pinnedOld, noteFiles]);
+    cancelNote();
+  }, [
+    draft,
+    selection,
+    notes,
+    docKey,
+    doc,
+    messages.length,
+    pinnedOld,
+    noteFiles,
+    noteUploading.length,
+    cancelNote,
+  ]);
 
   const sendNotes = React.useCallback(async (): Promise<void> => {
     if (notes.length === 0 || doc === null || token === null || dead) return;
@@ -3242,26 +3299,43 @@ const App = (): React.ReactElement => {
 
   const attachToNote = React.useCallback(
     async (files: FileList | readonly File[]): Promise<void> => {
-      const chips = Array.from(files).map((f, i) => ({ id: `n${i}`, name: f.name, bytes: f.size }));
+      const owner = noteDraft.current;
+      const batch = Array.from(files);
+      const chips = batch.map((f) => ({
+        id: `n${refusalSeq.current++}`,
+        name: f.name,
+        bytes: f.size,
+      }));
       setNoteUploading((prev) => [...prev, ...chips]);
-      const stored = await storeFiles(files, addNoteRefusal, (at) => {
-        const id = `n${at}`;
-        setNoteUploading((prev) => prev.filter((u) => u.id !== id));
-      });
-      setNoteFiles((prev) => [
-        ...prev,
-        ...stored.filter((a) => !prev.some((p) => p.hash === a.hash)),
-      ]);
+      const stored = await storeFiles(
+        batch,
+        (name, reason) => {
+          if (owner === noteDraft.current) addNoteRefusal(name, reason);
+        },
+        (at) => {
+          if (owner === noteDraft.current)
+            setNoteUploading((prev) => prev.filter((u) => u !== chips[at]));
+        },
+      );
+      for (const file of stored) {
+        if (owner !== noteDraft.current || owner.has(file.hash)) {
+          if (file.url !== null) URL.revokeObjectURL(file.url);
+        } else {
+          owner.set(file.hash, file);
+        }
+      }
+      if (owner === noteDraft.current) setNoteFiles([...owner.values()]);
     },
     [storeFiles, addNoteRefusal],
   );
 
   const removeNoteFile = React.useCallback((hash: string): void => {
-    setNoteFiles((prev) => {
-      const going = prev.find((a) => a.hash === hash);
-      if (going?.url !== null && going?.url !== undefined) URL.revokeObjectURL(going.url);
-      return prev.filter((a) => a.hash !== hash);
-    });
+    const files = noteDraft.current;
+    const file = files.get(hash);
+    if (!file) return;
+    if (file.url !== null) URL.revokeObjectURL(file.url);
+    files.delete(hash);
+    setNoteFiles([...files.values()]);
   }, []);
 
   const attachFiles = React.useCallback(
@@ -3293,9 +3367,14 @@ const App = (): React.ReactElement => {
 
   const save = React.useCallback(async (): Promise<void> => {
     if (doc === null || token === null || dead || snapshot.current === null) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const taken = await snapshot.current();
+      // The frame reports its first change after each snapshot, even if
+      // the number of edited blocks stays the same.
+      const captured = editRevision.current;
       if (taken === null) {
         setRefusal("could not read the document back");
         return;
@@ -3320,9 +3399,14 @@ const App = (): React.ReactElement => {
         return;
       }
       const body = (await res.json()) as { version: number; supersededSince: boolean };
+      setRefusal(null);
+      if (captured !== editRevision.current) {
+        setWaiting((latest) => Math.max(latest ?? 0, body.version));
+        setSaved(`Saved as v${body.version}. Your newer edits still need saving.`);
+        return;
+      }
       setEdited(false);
       setEditedCount(0);
-      setRefusal(null);
       setSaved(
         body.supersededSince
           ? `saved as v${body.version}, based on v${doc.version} — the agent has since written a newer one`
@@ -3337,7 +3421,10 @@ const App = (): React.ReactElement => {
       // anything locked you out of your own document with no explanation
       // beyond a small line offering the new version.
       setPinned(null);
+    } catch {
+      setRefusal("Could not confirm the save. Your edits are still here.");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }, [doc, token, dead, conversationId]);
@@ -3718,6 +3805,8 @@ const App = (): React.ReactElement => {
   /** The frame says the person changed the document, and by how many blocks
    * (6c names the quantity in the discard dialog). */
   const onDirty = React.useCallback((edits: number): void => {
+    editRevision.current++;
+    pendingRef.current = true;
     setEdited(true);
     setEditedCount(edits);
   }, []);
@@ -3829,7 +3918,7 @@ const App = (): React.ReactElement => {
     );
   };
 
-  const nextVersion = (catalog?.latest ?? doc?.version ?? 0) + 1;
+  const nextVersion = Math.max(catalog?.latest ?? doc?.version ?? 0, waiting ?? 0) + 1;
   /** The number of saved versions, for the discard dialog's second fact. */
   const savedCount = catalog?.versions.length ?? null;
 
@@ -4393,7 +4482,11 @@ const App = (): React.ReactElement => {
                                     type="button"
                                     className="primary"
                                     onClick={() => void addNote()}
-                                    disabled={draft.trim() === "" || notes.length >= NOTE_QUEUE_MAX}
+                                    disabled={
+                                      draft.trim() === "" ||
+                                      noteUploading.length > 0 ||
+                                      notes.length >= NOTE_QUEUE_MAX
+                                    }
                                   >
                                     Add note
                                   </button>
@@ -4511,7 +4604,7 @@ const App = (): React.ReactElement => {
                           invite={doc === null && !dead}
                           collision={
                             edited && waiting !== null && waiting > (doc?.version ?? 0)
-                              ? { arrived: waiting, next: nextVersion }
+                              ? { arrived: waiting, next: nextVersion, saving }
                               : null
                           }
                           onSave={() => void save()}
@@ -4722,6 +4815,7 @@ const App = (): React.ReactElement => {
                     onKeep={() => setConfirmDiscardEdit(false)}
                     onGo={() => {
                       setConfirmDiscardEdit(false);
+                      setSaved(null);
                       setEdited(false);
                       setEditedCount(0);
                       // The change lives in the frame, so the frame has to

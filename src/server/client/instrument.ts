@@ -885,6 +885,8 @@ const script = (artifactId: string, version: number, author: string): string => 
     }
 
     if (m.kind === "snapshot") {
+      // The next edit must reach the parent even in a previously touched block.
+      dirty = false;
       parent.postMessage(
         { source: SOURCE, kind: "snapshot-taken", artifactId: ARTIFACT, version: VERSION,
           token: typeof m.token === "string" ? m.token : "",

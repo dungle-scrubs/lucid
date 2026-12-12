@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { editorFrame } from "./editor-frame.js";
+
+const scenario = process.argv[2];
+const dom = new JSDOM('<div id="root"></div>', {
+  url: "http://localhost/c/probe/doc?conversation-panel=open",
+  pretendToBeVisual: true,
+});
+const { window: w } = dom;
+for (const key of [
+  "window",
+  "document",
+  "navigator",
+  "history",
+  "localStorage",
+  "sessionStorage",
+  "HTMLElement",
+  "Element",
+  "Node",
+  "NodeFilter",
+  "HTMLInputElement",
+  "HTMLTextAreaElement",
+  "MutationObserver",
+  "CustomEvent",
+  "DOMRect",
+  "DOMParser",
+  "MessageEvent",
+  "FileList",
+  "Event",
+  "KeyboardEvent",
+] as const) {
+  Object.defineProperty(globalThis, key, { configurable: true, value: w[key] });
+}
+class Observer {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+Object.assign(globalThis, {
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: Observer,
+  IntersectionObserver: Observer,
+  getComputedStyle: w.getComputedStyle.bind(w),
+  requestAnimationFrame: w.requestAnimationFrame.bind(w),
+  cancelAnimationFrame: w.cancelAnimationFrame.bind(w),
+});
+w.HTMLElement.prototype.scrollTo = () => {};
+w.HTMLElement.prototype.scrollIntoView = () => {};
+Object.assign(w, {
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+});
+const polls = new Set<() => void>();
+Object.assign(w, {
+  setInterval(fn: () => void, ms: number) {
+    if (ms === 2000) polls.add(fn);
+    return fn;
+  },
+  clearInterval(fn: () => void) {
+    polls.delete(fn);
+  },
+});
+
+const download = Promise.withResolvers<void>();
+const save = Promise.withResolvers<void>();
+const upload = Promise.withResolvers<void>();
+const saves: string[] = [];
+const inputs: string[] = [];
+let latest = 1;
+let requested = false;
+Object.assign(globalThis, {
+  fetch: async (path: string, opts: RequestInit) => {
+    if (path === "/api/session") return Response.json({ token: "fixture" });
+    if (path.includes("?approvalRevision")) return Response.json({ lines: [], status: "idle" });
+    if (path.endsWith("/artifacts"))
+      return Response.json({
+        artifacts: [
+          { artifactId: "doc", latest, versions: Array.from({ length: latest }, (_, i) => i + 1) },
+        ],
+      });
+    if (path.endsWith("/save")) {
+      saves.push(JSON.parse(String(opts.body)).html);
+      await save.promise;
+      if (scenario === "refusal" && saves.length === 1)
+        return Response.json({ error: "busy" }, { status: 409 });
+      return Response.json({ version: ++latest, supersededSince: true });
+    }
+    if (path.endsWith("/attachments")) {
+      await upload.promise;
+      return Response.json({
+        hash: "a".repeat(64),
+        bytes: 4,
+        name: "paper.txt",
+        contentType: "text/plain",
+      });
+    }
+    if (path.endsWith("/input")) {
+      inputs.push(String(opts.body));
+      return Response.json({}, { status: 409 });
+    }
+    if (/\/doc\/\d+$/.test(path)) {
+      const version = Number(path.split("/").pop());
+      if (version > 1) {
+        requested = true;
+        await download.promise;
+      }
+      return Response.json({
+        artifactId: "doc",
+        version,
+        contentType: "text/html",
+        hash: "a".repeat(64),
+        bytes: "<p>first</p><p>second</p>",
+      });
+    }
+    return Response.json({}, { status: 404 });
+  },
+});
+const { act } = await import("react");
+const poll = () =>
+  act(async () => {
+    for (const tick of [...polls]) tick();
+  });
+const headerSave = () => document.querySelector<HTMLButtonElement>(".saving-bar .primary");
+const warning = () => !w.dispatchEvent(new w.Event("beforeunload", { cancelable: true }));
+await act(async () => {
+  await import("../../src/server/client/app.js");
+});
+const frame = document.querySelector<HTMLIFrameElement>(".doc-frame");
+assert.ok(frame?.contentWindow);
+const editor = editorFrame(frame);
+try {
+  if (scenario === "cancel" || scenario === "late upload") {
+    const select = (id: string) =>
+      act(async () => {
+        w.dispatchEvent(
+          new w.MessageEvent("message", {
+            source: frame.contentWindow,
+            data: {
+              source: "lucid-artifact",
+              artifactId: "doc",
+              version: 1,
+              kind: "selection",
+              ids: [id],
+              rect: { x: 10, y: 10, width: 60, height: 15 },
+            },
+          }),
+        );
+      });
+    await select("e1");
+    const input = document.querySelector<HTMLInputElement>(".note-pop-actions input");
+    assert.ok(input);
+    await act(async () => {
+      Object.defineProperty(input, "files", {
+        value: [new w.File(["note"], "paper.txt", { type: "text/plain" })],
+      });
+      input.dispatchEvent(new w.Event("change", { bubbles: true }));
+      if (scenario === "cancel") upload.resolve();
+    });
+    assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>(".note-pop-actions .ghost")?.click(),
+    );
+    await select("e2");
+    await act(async () => upload.resolve());
+    const box = document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Annotation note text"]',
+    );
+    assert.ok(box);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
+        box,
+        "second note",
+      );
+      box.dispatchEvent(new w.Event("input", { bubbles: true }));
+    });
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>(".note-pop-actions .primary")?.click(),
+    );
+    await act(async () => {
+      w.dispatchEvent(
+        new w.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
+      );
+    });
+    assert.equal(inputs.length, 1);
+    assert.match(inputs[0] ?? "", /second note/);
+    assert.equal(inputs[0]?.includes("paper.txt"), false, "canceled file reached the next note");
+  } else {
+    latest = 2;
+    if (scenario === "download") {
+      await poll();
+      assert.ok(requested);
+    }
+    await act(async () => editor.type(0, "first edit"));
+    assert.ok(warning());
+    if (scenario === "download") {
+      await act(async () => download.resolve());
+    } else {
+      await poll();
+      const button = headerSave();
+      assert.ok(button);
+      await act(async () => button.click());
+      assert.equal(saves.length, 1);
+      assert.match(saves[0] ?? "", /first edit/);
+      if (scenario === "two buttons" || scenario === "refusal") {
+        const other = Array.from(document.querySelectorAll("button")).find((b) =>
+          b.textContent?.startsWith("Save mine"),
+        );
+        assert.ok(other);
+        assert.ok(button.disabled && other.disabled);
+        await act(async () => other.click());
+        assert.equal(saves.length, 1);
+      } else {
+        await act(async () => editor.type(scenario === "same block" ? 0 : 1, "later edit"));
+      }
+      await act(async () => save.resolve());
+      if (scenario === "refusal") {
+        assert.ok(warning());
+        const retry = Array.from(document.querySelectorAll("button")).find((b) =>
+          b.textContent?.startsWith("Save mine"),
+        );
+        assert.ok(retry && !retry.disabled && !button.disabled);
+        await act(async () => retry.click());
+        assert.equal(saves.length, 2);
+      } else if (scenario !== "two buttons") {
+        assert.equal(headerSave()?.textContent, "Save as v4");
+      }
+      download.resolve();
+      await poll();
+    }
+    if (scenario === "two buttons" || scenario === "refusal") {
+      assert.equal(warning(), false);
+      assert.equal(document.querySelector(".doc-frame")?.getAttribute("title"), "doc v3");
+    } else {
+      assert.equal(document.querySelector(".doc-frame") === frame, true);
+      assert.ok(warning());
+      assert.equal(headerSave()?.disabled, false);
+      await act(async () => headerSave()?.click());
+      assert.match(saves.at(-1) ?? "", scenario === "download" ? /first edit/ : /later edit/);
+    }
+  }
+} finally {
+  editor.close();
+  w.close();
+}
+process.exit(0);
