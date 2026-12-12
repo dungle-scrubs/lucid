@@ -279,6 +279,11 @@ Copies are private to the user, never paths into any record, and are cleaned
 up by the conversation lifecycle. A missing blob is described in the input;
 it does not silently disappear or prevent the rest of the turn from running.
 
+To send a file to the agent, attach it to a document note. Ordinary chat
+messages carry text only. While a file is uploading or attached in chat,
+Lucid keeps the draft and blocks sending. Removing the file from the draft
+lets the user send the text. The stored copy remains in the record.
+
 An annotation's files belong on the note they support, inside the same
 annotation fence. Attachment metadata includes hash, byte count, content type,
 and name; an offered path is present only when named rather than inlined.

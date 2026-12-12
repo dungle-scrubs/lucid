@@ -2503,6 +2503,12 @@ button.note-card-target,
   align-items: flex-start;
 }
 
+.chat-file-notice {
+  flex-basis: 100%;
+  font: 400 13px / 1.4 var(--font-body);
+  color: var(--color-accent-2-800);
+}
+
 .chip {
   display: flex;
   align-items: center;

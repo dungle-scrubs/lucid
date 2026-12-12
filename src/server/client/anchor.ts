@@ -75,6 +75,15 @@ export const elementFor = (doc: Document, elementId: string): Element | null => 
  * from a tidied copy would not match the thing it was built from. */
 const textOf = (el: Element): string => el.textContent ?? "";
 
+/** Count text before the element, including whitespace and inline markup's
+ * text. Searching for its contents would select the first identical passage. */
+const textOffsetOf = (el: Element): number => {
+  const range = el.ownerDocument.createRange();
+  range.selectNodeContents(el.ownerDocument.body);
+  range.setEndBefore(el);
+  return range.toString().length;
+};
+
 /** A CSS path to an element: tag plus nth-of-type at every step. Not the
  * document's own ids or classes — the agent may reuse, drop, or rename
  * either between versions, and a path built from them looks stable while
@@ -101,7 +110,7 @@ export const selectorsFor = (doc: Document, elementId: string): SpotSelectors | 
   if (el === null) return null;
   const whole = doc.body?.textContent ?? "";
   const exact = textOf(el);
-  const start = exact === "" ? -1 : whole.indexOf(exact);
+  const start = exact === "" ? -1 : textOffsetOf(el);
   return {
     quote: around(whole, start, exact),
     position: { start: Math.max(0, start), end: Math.max(0, start) + exact.length },
@@ -150,9 +159,7 @@ export const selectorsForQuote = (
   // element wins: an anchor into text nobody selected is worse than one that
   // covers more than they meant.
   if (within === -1) return selectorsFor(doc, elementId);
-  const elementAt = whole.indexOf(inner);
-  const start = elementAt === -1 ? whole.indexOf(exact) : elementAt + within;
-  if (start === -1) return selectorsFor(doc, elementId);
+  const start = textOffsetOf(el) + within;
   return {
     quote: around(whole, start, exact),
     position: { start, end: start + exact.length },
@@ -231,13 +238,16 @@ export const resolveSpot = (
   const root = target.body;
   if (root === null) return { resolved: false, why: "not-found" };
   const whole = root.textContent ?? "";
+  // How many times the quoted text occurs in this document. Counted once:
+  // both the quote layer and the path layer below need to know whether
+  // content alone can tell two passages apart.
+  const seen = occurrences(whole, selectors.quote.exact);
 
   // 1. The quote. The most durable of the three, because it matches
   //    approximately: a reworded sentence is still found, where an exact
   //    match would miss.
   const { exact } = selectors.quote;
   if (exact !== "") {
-    const seen = occurrences(whole, exact);
     if (seen < 2) {
       const found = quoteIn(root, selectors.quote);
       if (found !== null) {
@@ -260,17 +270,33 @@ export const resolveSpot = (
   //    never saw. Checked, it answers the case the quote search struggles
   //    with — an unchanged document with the same text in two places, where
   //    the offset is what separates them.
+  //
+  //    The offset is resolved in the same coordinate system it was measured
+  //    in: a walk over every text node under body, whitespace and nested
+  //    inline elements included. A walk that skipped either would disagree
+  //    with the slice above and land the note in a neighbouring element.
   const { start, end } = selectors.position;
   if (start >= 0 && end > start && end <= whole.length && whole.slice(start, end) === exact) {
+    const walker = target.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let walked = 0;
-    for (const el of all) {
-      if (el.children.length > 0) continue;
-      const t = el.textContent ?? "";
-      if (start >= walked && start < walked + t.length) {
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const length = node.nodeValue?.length ?? 0;
+      if (start >= walked && start < walked + length) {
+        // The text may start inside an inline child of the annotated block.
+        // Only use the stored path if it contains the matched text node.
+        let el = node.parentElement;
+        try {
+          el = el?.closest(selectors.css) ?? el;
+        } catch {
+          // An invalid path cannot help refine the position.
+        }
         const id = idOf(all, el);
         if (id !== null) return { resolved: true, elementId: id, how: "position" };
+        // Loose text directly under body names no element. Nothing later in
+        // the walk can hold this offset either.
+        break;
       }
-      walked += t.length;
+      walked += length;
     }
   }
 
@@ -282,10 +308,16 @@ export const resolveSpot = (
   //    own re-points the note at whatever took that place — the one thing a
   //    lost anchor must never do. So the path locates a candidate and the
   //    quote confirms it, scoped to that element.
+  //
+  //    When the quoted text occurs more than once, that confirmation
+  //    cannot tell the annotated occurrence from a twin: any twin holds the
+  //    same words. Confirming would guess, so the note stays unresolved
+  //    rather than move to whichever twin the path happens to name now.
   try {
     const found = target.querySelectorAll(selectors.css);
     if (found.length > 1) return { resolved: false, why: "ambiguous" };
     const one = found[0];
+    if (seen >= 2) return { resolved: false, why: "ambiguous" };
     if (one !== undefined && quoteIn(one, selectors.quote) !== null) {
       const id = idOf(all, one);
       if (id !== null) return { resolved: true, elementId: id, how: "css" };

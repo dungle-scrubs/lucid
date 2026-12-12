@@ -737,11 +737,12 @@ const script = (artifactId: string, version: number, author: string): string => 
     return { x: l, y: t, width: r - l, height: b - t };
   };
 
-  var post = function () {
+  var post = function (positionOnly) {
     parent.postMessage(
       {
         source: SOURCE,
         kind: "selection",
+        positionOnly: positionOnly === true,
         artifactId: ARTIFACT,
         version: VERSION,
         // A range pick reports the element it sits in, so everything the
@@ -759,7 +760,7 @@ const script = (artifactId: string, version: number, author: string): string => 
   // rect is sent again rather than left behind on screen.
   var repost = function () {
     if (picked) paintRange();
-    if (selected.length > 0 || picked) post();
+    if (selected.length > 0 || picked) post(true);
   };
 
   // Queue sending also works with the caret inside the sandboxed document.
@@ -885,6 +886,8 @@ const script = (artifactId: string, version: number, author: string): string => 
     }
 
     if (m.kind === "snapshot") {
+      // The next edit must reach the parent even in a previously touched block.
+      dirty = false;
       parent.postMessage(
         { source: SOURCE, kind: "snapshot-taken", artifactId: ARTIFACT, version: VERSION,
           token: typeof m.token === "string" ? m.token : "",
