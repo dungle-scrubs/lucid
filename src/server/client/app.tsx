@@ -2092,6 +2092,10 @@ const App = (): React.ReactElement => {
   /** A version that arrived while there was work pending. It waits here and
    * is announced rather than swapped in underneath. */
   const [waiting, setWaiting] = React.useState<number | null>(null);
+  // A download can finish after a newer save has already been acknowledged.
+  const announceVersion = React.useCallback((version: number) => {
+    setWaiting((previous) => Math.max(previous ?? 0, version));
+  }, []);
   /** Notes written but not yet sent. They accumulate: a batch is composed
    * over several selections and leaves as one act. */
   /** Unsent notes, kept per version. A note addresses an element in the
@@ -2216,15 +2220,19 @@ const App = (): React.ReactElement => {
   const pendingPulse = React.useRef<readonly number[] | null>(null);
   const pulseBlocks = React.useRef<((indexes: readonly number[]) => void) | null>(null);
   const goBlock = React.useRef<((index: number) => void) | null>(null);
-  /** What is typed, readable from a callback the frame holds. That callback
-   * must keep its identity across keystrokes, so it cannot close over the
-   * draft itself. */
-  const draftRef = React.useRef("");
+  // Only the draft that requested a capture may consume its response.
+  const noteInput = React.useMemo(
+    () => ({ draft, selection, noteFiles, noteUploading, noteRefusals }),
+    [draft, selection, noteFiles, noteUploading, noteRefusals],
+  );
+  const draftRef = React.useRef(noteInput);
+  React.useLayoutEffect(() => {
+    draftRef.current = noteInput;
+  }, [noteInput]);
   /** A batch of notes is on its way to the record. */
   const [sending, setSending] = React.useState(false);
   const sendingNotes = React.useRef(false);
   const queueSendRef = React.useRef<(() => Promise<void>) | null>(null);
-  draftRef.current = draft;
 
   const releaseNoteFiles = React.useCallback(() => {
     for (const file of noteDraft.current.values()) {
@@ -2415,18 +2423,19 @@ const App = (): React.ReactElement => {
       // selection. With something already typed that threw the words away
       // and closed the box, with no undo. Backing out is Cancel or Escape;
       // a stray click is not either of them.
+      const current = draftRef.current;
       if (
         ids.length === 0 &&
-        (draftRef.current.trim() !== "" ||
-          noteFiles.length ||
-          noteUploading.length ||
-          noteRefusals.length)
+        (current.draft.trim() !== "" ||
+          current.noteFiles.length ||
+          current.noteUploading.length ||
+          current.noteRefusals.length)
       )
         return;
       setSelection(ids);
       setSelRect(ids.length === 0 ? null : rect);
     },
-    [noteFiles.length, noteUploading.length, noteRefusals.length],
+    [],
   );
 
   // Selecting something in the document is the start of writing about it,
@@ -2691,7 +2700,7 @@ const App = (): React.ReactElement => {
         if (want === shown.current) {
           // Already on the asked-for version. A newer one having arrived is
           // news, not a reason to move.
-          if (entry.latest > target) setWaiting(entry.latest);
+          if (entry.latest > target) announceVersion(entry.latest);
           return;
         }
         const holdForWork = () =>
@@ -2699,7 +2708,7 @@ const App = (): React.ReactElement => {
         if (holdForWork()) {
           // Nothing pinned, but there is work in progress: say a newer
           // version exists and wait to be asked. `forceFollow` is that asking.
-          setWaiting(entry.latest);
+          announceVersion(entry.latest);
           return;
         }
         // Asked for, so spent. Anything after this holds the document again
@@ -2716,7 +2725,7 @@ const App = (): React.ReactElement => {
           if (!alive || comparingRef.current !== null) return;
           // A draft can start while the version is downloading.
           if (holdForWork()) {
-            setWaiting(entry.latest);
+            announceVersion(entry.latest);
             return;
           }
           shown.current = want;
@@ -2796,7 +2805,16 @@ const App = (): React.ReactElement => {
       alive = false;
       window.clearInterval(id);
     };
-  }, [token, dead, conversationId, pinned, wantArtifact, forceFollow, resetNoteFiles]);
+  }, [
+    token,
+    dead,
+    conversationId,
+    pinned,
+    wantArtifact,
+    forceFollow,
+    resetNoteFiles,
+    announceVersion,
+  ]);
 
   /** A restore waiting to be confirmed. Holding the version rather than a
    * boolean means the confirmation can name what it is about to do. */
@@ -2851,6 +2869,7 @@ const App = (): React.ReactElement => {
   const viewingOld = shownVersion !== "current";
 
   const addNote = React.useCallback(async (): Promise<void> => {
+    const { draft, selection, noteFiles, noteUploading } = noteInput;
     const text = draft.trim();
     if (
       text === "" ||
@@ -2876,6 +2895,10 @@ const App = (): React.ReactElement => {
     const owner = noteDraft.current;
     const spots = await capture.current(selection);
     if (owner !== noteDraft.current || spots.length === 0) return;
+    if (noteInput !== draftRef.current) {
+      setRefusal("The note changed. Review it and choose Add note again.");
+      return;
+    }
     // Three ways of finding each spot again, written now, against the
     // version being annotated — the same bytes the snapshot guard will
     // verify before any of them is trusted later.
@@ -2917,18 +2940,7 @@ const App = (): React.ReactElement => {
       ],
     }));
     cancelNote();
-  }, [
-    draft,
-    selection,
-    notes,
-    docKey,
-    doc,
-    messages.length,
-    pinnedOld,
-    noteFiles,
-    noteUploading.length,
-    cancelNote,
-  ]);
+  }, [noteInput, notes, docKey, doc, messages.length, pinnedOld, cancelNote]);
 
   const sendNotes = React.useCallback(async (): Promise<void> => {
     if (notes.length === 0 || doc === null || token === null || dead) return;
@@ -3403,7 +3415,7 @@ const App = (): React.ReactElement => {
       const body = (await res.json()) as { version: number; supersededSince: boolean };
       setRefusal(null);
       if (captured !== editRevision.current) {
-        setWaiting((latest) => Math.max(latest ?? 0, body.version));
+        announceVersion(body.version);
         setSaved(`Saved as v${body.version}. Your newer edits still need saving.`);
         return;
       }
@@ -3429,7 +3441,7 @@ const App = (): React.ReactElement => {
       savingRef.current = false;
       setSaving(false);
     }
-  }, [doc, token, dead, conversationId]);
+  }, [doc, token, dead, conversationId, announceVersion]);
 
   // Re-anchoring. A note made against the version on screen already points
   // at an element there. One made against an earlier version has to be

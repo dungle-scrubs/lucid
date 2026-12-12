@@ -129,7 +129,12 @@ const frame = document.querySelector<HTMLIFrameElement>(".doc-frame");
 assert.ok(frame?.contentWindow);
 const editor = editorFrame(frame);
 try {
-  if (scenario === "cancel" || scenario === "late upload") {
+  if (
+    scenario === "cancel" ||
+    scenario === "late upload" ||
+    scenario === "change during capture" ||
+    scenario === "cancel during capture"
+  ) {
     const select = (id: string) =>
       act(async () => {
         w.dispatchEvent(
@@ -140,7 +145,7 @@ try {
               artifactId: "doc",
               version: 1,
               kind: "selection",
-              ids: [id],
+              ids: id ? [id] : [],
               rect: { x: 10, y: 10, width: 60, height: 15 },
             },
           }),
@@ -148,22 +153,34 @@ try {
       });
     await select("e1");
     const empty = warning();
-    const input = document.querySelector<HTMLInputElement>(".note-pop-actions input");
-    assert.ok(input);
-    await act(async () => {
-      Object.defineProperty(input, "files", {
-        value: [new w.File(["note"], "paper.txt", { type: "text/plain" })],
+    const attach = () =>
+      act(async () => {
+        const input = document.querySelector<HTMLInputElement>(".note-pop-actions input");
+        assert.ok(input);
+        Object.defineProperty(input, "files", {
+          value: [new w.File(["note"], "paper.txt", { type: "text/plain" })],
+        });
+        input.dispatchEvent(new w.Event("change", { bubbles: true }));
       });
-      input.dispatchEvent(new w.Event("change", { bubbles: true }));
+    const cancel = () =>
+      act(async () =>
+        document.querySelector<HTMLButtonElement>(".note-pop-actions .ghost")?.click(),
+      );
+    const add = () =>
+      act(async () =>
+        document.querySelector<HTMLButtonElement>(".note-pop-actions .primary")?.click(),
+      );
+    const capture = scenario.endsWith("during capture");
+    if (!capture) {
       if (scenario === "cancel") upload.resolve();
-    });
+      await attach();
+      await select("");
+      assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
+    }
     const uploadingOrAttached = warning();
-    assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>(".note-pop-actions .ghost")?.click(),
-    );
+    if (!capture) await cancel();
     const canceled = warning();
-    await select("e2");
+    if (!capture) await select("e2");
     await act(async () => upload.resolve());
     const box = document.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Annotation note text"]',
@@ -177,25 +194,51 @@ try {
       box.dispatchEvent(new w.Event("input", { bubbles: true }));
     });
     const typed = warning();
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>(".note-pop-actions .primary")?.click(),
-    );
+    if (capture) {
+      // Hold the frame's capture request until the user has changed the draft.
+      const source = frame.contentWindow;
+      assert.ok(source);
+      const post = source.postMessage;
+      let resume: (() => void) | undefined;
+      source.postMessage = (data) => {
+        if (data.kind === "capture") resume = () => post(data, "*");
+        else post(data, "*");
+      };
+      await add();
+      assert.ok(resume);
+      if (scenario === "cancel during capture") await cancel();
+      else await attach();
+      source.postMessage = post;
+      await act(async () => resume?.());
+      if (scenario === "change during capture") {
+        assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
+        assert.equal(box.value, "second note");
+        await add();
+      }
+    } else await add();
     const queued = warning();
     await act(async () => {
       w.dispatchEvent(
         new w.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
       );
     });
-    assert.equal(inputs.length, 1);
-    assert.match(inputs[0] ?? "", /second note/);
-    assert.equal(inputs[0]?.includes("paper.txt"), false, "canceled file reached the next note");
-    assert.deepEqual(
-      { empty, uploadingOrAttached, canceled, typed, queued },
-      { empty: false, uploadingOrAttached: true, canceled: false, typed: true, queued: true },
-    );
+    if (scenario === "cancel during capture") {
+      assert.equal(inputs.length, 0);
+      assert.equal(warning(), false);
+    } else {
+      assert.equal(inputs.length, 1);
+      assert.match(inputs[0] ?? "", /second note/);
+      assert.equal(inputs[0]?.includes("paper.txt"), scenario === "change during capture");
+      if (!capture)
+        assert.deepEqual(
+          { empty, uploadingOrAttached, canceled, typed, queued },
+          { empty: false, uploadingOrAttached: true, canceled: false, typed: true, queued: true },
+        );
+    }
   } else {
     latest = 2;
-    if (scenario === "download") {
+    const slowDownload = scenario === "late version";
+    if (scenario === "download" || slowDownload) {
       await poll();
       assert.ok(requested);
     }
@@ -207,7 +250,16 @@ try {
       await poll();
       const button = headerSave();
       assert.ok(button);
-      await act(async () => button.click());
+      await act(async () => {
+        button.click();
+        if (scenario === "two buttons") {
+          const other = Array.from(document.querySelectorAll("button")).find((b) =>
+            b.textContent?.startsWith("Save mine"),
+          );
+          assert.ok(other);
+          other.click();
+        }
+      });
       assert.equal(saves.length, 1);
       assert.match(saves[0] ?? "", /first edit/);
       if (scenario === "two buttons" || scenario === "refusal") {
@@ -233,7 +285,8 @@ try {
       } else if (scenario !== "two buttons") {
         assert.equal(headerSave()?.textContent, "Save as v4");
       }
-      download.resolve();
+      await act(async () => download.resolve());
+      if (slowDownload) assert.equal(headerSave()?.textContent, "Save as v4");
       await poll();
     }
     if (scenario === "two buttons" || scenario === "refusal") {
