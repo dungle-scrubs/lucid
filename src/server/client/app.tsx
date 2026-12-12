@@ -2369,22 +2369,24 @@ const App = (): React.ReactElement => {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  /* Closing the tab, reloading, or following a link takes the frame with it,
-   * and the frame is where an unsaved edit lives - nothing has written it
-   * down yet. Every other way of losing it now asks first: a version
-   * arriving offers save-or-discard, and a mode switch keeps it. This was
-   * the one exit with no question on it.
-   *
-   * The browser shows its own wording and ignores ours, so there is no
-   * message here. `preventDefault` is what asks. */
+  // Navigation drops every version's local note queue as well as the
+  // current draft. A selection alone has no work to lose.
+  const warnOnClose =
+    edited ||
+    comparisonDraft !== null ||
+    recoveryLocked ||
+    draft.trim() !== "" ||
+    noteFiles.length > 0 ||
+    noteUploading.length > 0 ||
+    Object.values(notesByVersion).some((queue) => queue.length > 0);
   React.useEffect(() => {
-    if (!edited && comparisonDraft === null && !recoveryLocked) return;
+    if (!warnOnClose) return;
     const ask = (e: BeforeUnloadEvent): void => {
       e.preventDefault();
     };
     window.addEventListener("beforeunload", ask);
     return () => window.removeEventListener("beforeunload", ask);
-  }, [edited, comparisonDraft, recoveryLocked]);
+  }, [warnOnClose]);
 
   // Pressed anywhere in the page. The frame catches its own and posts them
   // out, so both work with the caret in the document too.

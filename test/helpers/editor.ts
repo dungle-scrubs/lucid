@@ -147,6 +147,7 @@ try {
         );
       });
     await select("e1");
+    const empty = warning();
     const input = document.querySelector<HTMLInputElement>(".note-pop-actions input");
     assert.ok(input);
     await act(async () => {
@@ -156,10 +157,12 @@ try {
       input.dispatchEvent(new w.Event("change", { bubbles: true }));
       if (scenario === "cancel") upload.resolve();
     });
+    const uploadingOrAttached = warning();
     assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
     await act(async () =>
       document.querySelector<HTMLButtonElement>(".note-pop-actions .ghost")?.click(),
     );
+    const canceled = warning();
     await select("e2");
     await act(async () => upload.resolve());
     const box = document.querySelector<HTMLTextAreaElement>(
@@ -173,9 +176,11 @@ try {
       );
       box.dispatchEvent(new w.Event("input", { bubbles: true }));
     });
+    const typed = warning();
     await act(async () =>
       document.querySelector<HTMLButtonElement>(".note-pop-actions .primary")?.click(),
     );
+    const queued = warning();
     await act(async () => {
       w.dispatchEvent(
         new w.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
@@ -184,6 +189,10 @@ try {
     assert.equal(inputs.length, 1);
     assert.match(inputs[0] ?? "", /second note/);
     assert.equal(inputs[0]?.includes("paper.txt"), false, "canceled file reached the next note");
+    assert.deepEqual(
+      { empty, uploadingOrAttached, canceled, typed, queued },
+      { empty: false, uploadingOrAttached: true, canceled: false, typed: true, queued: true },
+    );
   } else {
     latest = 2;
     if (scenario === "download") {
