@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { editorFrame } from "./editor-frame.js";
 
@@ -236,11 +237,29 @@ async function chatFiles() {
   }
   await editText(box, message);
   await attach();
+  const notice = document.querySelector(".attached [role=status]");
+  const tray = document.querySelector(".attached .chat-file-list");
+  assert.ok(tray?.querySelector(".uploading"), "Reserve the file tray while uploads are pending");
+  assert.ok(tray && notice);
+  assert.match(notice.textContent ?? "", /Wait for uploads/);
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/server/client/app.css", "utf8");
+  document.head.append(style);
+  const reserved = getComputedStyle(tray).blockSize;
+  assert.ok(
+    Number.parseFloat(getComputedStyle(notice).minBlockSize) > 0,
+    "Reserve upload status space",
+  );
+  assert.equal(getComputedStyle(tray).overflowY, "auto", "Allow access to every attached file");
   await send();
   assert.equal(inputs.length, 0, "do not send during upload");
   assert.equal(box.value, message);
   await act(async () => upload.resolve());
+  assert.equal(document.querySelector(".attached [role=status]"), notice);
+  assert.equal(document.querySelector(".attached .chat-file-list"), tray);
   if (scenario === "chat failed upload") {
+    assert.ok(tray?.querySelector(".refused"));
+    assert.match(notice?.textContent ?? "", /Dismiss/);
     await send();
     assert.equal(inputs.length, 0);
     assert.equal(box.value, message);
@@ -250,6 +269,14 @@ async function chatFiles() {
     assert.equal(JSON.parse(inputs[0] ?? "null").text, message);
     return;
   }
+  const imageChip = tray.querySelector(".imgchip");
+  assert.ok(imageChip);
+  assert.equal(
+    reserved,
+    getComputedStyle(imageChip).height,
+    "Reserve thumbnail height during upload",
+  );
+  assert.match(notice?.textContent ?? "", /Enter/);
   await attach();
   assert.equal(document.querySelectorAll(".attached .imgchip").length, 1);
   const preview = document.querySelector<HTMLImageElement>(".attached img");

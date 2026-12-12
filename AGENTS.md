@@ -21,6 +21,8 @@ knowledge of the implementation.
 
 ## Build and verify - single command
 
+See [rules and regression checks](docs/agents/rules.md) for the behavior covered by these checks.
+
 ```sh
 bun run check   # lint + typecheck + test (also `bun run lint && bun run typecheck && bun test`)
 ```

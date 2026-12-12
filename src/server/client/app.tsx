@@ -942,11 +942,9 @@ function chatFileProblem(
   files: readonly ChatFile[],
   refusals: readonly Refusal[],
 ): string | null {
-  if (uploading.length) return "Wait for uploads to finish before sending.";
-  if (refusals.some((r) => r.name !== null))
-    return "A file could not be attached. Dismiss the error before sending without it.";
-  if (files.length > CHAT_FILES_MAX)
-    return `Remove files until you have at most ${CHAT_FILES_MAX} per message.`;
+  if (uploading.length) return "Wait for uploads to finish.";
+  if (refusals.some((r) => r.name !== null)) return "Dismiss failed uploads to send without them.";
+  if (files.length > CHAT_FILES_MAX) return `Keep up to ${CHAT_FILES_MAX} files per message.`;
   return null;
 }
 
@@ -1194,38 +1192,40 @@ const Thread = ({
           <div className="attached">
             {hasFiles ? (
               <div className="chat-file-notice" id="chat-file-notice" role="status">
-                {fileProblem ?? "Add a message and press Enter to send it with these files."}
+                {fileProblem ?? "Add text and press Enter to send the files."}
               </div>
             ) : null}
-            {uploading.map((u) => (
-              <UploadingChip key={u.id} name={u.name} bytes={u.bytes} />
-            ))}
-            {attachments.map((a) =>
-              a.url !== null || a.contentType.startsWith("image/") ? (
-                <ImageChip
-                  key={a.hash}
-                  name={a.name}
-                  url={a.url}
-                  onRemove={inputBlocked ? undefined : () => onRemoveAttachment(a.hash)}
+            <div className="chat-file-list">
+              {uploading.map((u) => (
+                <UploadingChip key={u.id} name={u.name} bytes={u.bytes} />
+              ))}
+              {attachments.map((a) =>
+                a.url !== null || a.contentType.startsWith("image/") ? (
+                  <ImageChip
+                    key={a.hash}
+                    name={a.name}
+                    url={a.url}
+                    onRemove={inputBlocked ? undefined : () => onRemoveAttachment(a.hash)}
+                  />
+                ) : (
+                  <PillChip
+                    key={a.hash}
+                    name={a.name}
+                    contentType={a.contentType}
+                    bytes={a.bytes}
+                    onRemove={inputBlocked ? undefined : () => onRemoveAttachment(a.hash)}
+                  />
+                ),
+              )}
+              {refusals.map((r) => (
+                <RefusalChip
+                  key={r.id}
+                  name={r.name}
+                  reason={r.reason}
+                  onDismiss={() => onDismissRefusal(r.id)}
                 />
-              ) : (
-                <PillChip
-                  key={a.hash}
-                  name={a.name}
-                  contentType={a.contentType}
-                  bytes={a.bytes}
-                  onRemove={inputBlocked ? undefined : () => onRemoveAttachment(a.hash)}
-                />
-              ),
-            )}
-            {refusals.map((r) => (
-              <RefusalChip
-                key={r.id}
-                name={r.name}
-                reason={r.reason}
-                onDismiss={() => onDismissRefusal(r.id)}
-              />
-            ))}
+              ))}
+            </div>
           </div>
         )}
 
