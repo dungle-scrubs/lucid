@@ -77,8 +77,10 @@ export const putBlob = (recordDir: string, bytes: Uint8Array): string => {
   const hash = hashBlob(bytes);
   const dir = join(recordDir, BLOB_DIR);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const final = join(dir, hash);
-  if (existsSync(final)) return hash;
+  const final = blobPath(recordDir, hash);
+  // Reattaching the original repairs a damaged copy, even when its size is unchanged.
+  if (blobSize(recordDir, hash) === bytes.byteLength && readFileSync(final).equals(bytes))
+    return hash;
   // Same directory, so the rename is on one filesystem and is atomic.
   const tmp = `${final}.${process.pid}.part`;
   writeFileSync(tmp, bytes, { mode: 0o600 });

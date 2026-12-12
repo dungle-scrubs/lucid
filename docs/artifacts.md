@@ -278,7 +278,10 @@ a temporary context copy outside the record. Binary files use that copy too.
 Copies are private to the user, never paths into any record, and are cleaned
 up by the conversation lifecycle. A missing note attachment is identified
 in the managed offer. A missing or changed chat file holds the turn until
-the original bytes are restored and the turn is retried.
+the original bytes are restored and the turn is retried. To restore a file,
+attach the original again in the same conversation. Once the upload finishes,
+remove it from the draft and retry the held turn. You do not need to send
+the message again.
 
 In a managed conversation, type a message, attach or paste files and press
 Enter once uploads finish. A message can include up to 16 files. Picking the
