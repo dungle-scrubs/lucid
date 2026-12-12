@@ -1,8 +1,10 @@
+import type { ChatFile } from "../protocol/chat-files.js";
 import { EventKind, isSubagentEvent } from "../protocol/events.js";
 import { hashBlob } from "./blobs.js";
 import type { ArtifactVersion, Transcript, TranscriptEvent } from "./log.js";
 
 export interface ContextEntry {
+  readonly files?: readonly ChatFile[];
   readonly id: string;
   readonly kind: "message" | "tool" | "failure" | "question" | "artifact";
   readonly provenance: Readonly<Record<string, string | number>>;
@@ -182,6 +184,7 @@ export function projectConversationContext(options: {
     role: "user",
     seq: input.seq,
     text: input.text,
+    ...(input.files ? { files: input.files } : {}),
   });
   const history: ContextEntry[] = transcript.inputs
     .filter(

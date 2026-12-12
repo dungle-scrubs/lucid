@@ -50,6 +50,7 @@ const INPUT_MARK: Record<TranscriptInput["status"], string> = {
 };
 
 export interface ConversationLine {
+  readonly files?: TranscriptInput["files"];
   /** "agent" for a rendered event, "human" for a queued/sent input. */
   readonly kind: "agent" | "human";
   readonly seq?: number;
@@ -260,7 +261,8 @@ export const buildView = (input: {
     // same way an artifact block is carried in message text. The log keeps
     // the raw text; the view shows the notes and the spots they were made
     // against, never a wall of JSON.
-    text: stripAnnotationBatch(i.text),
+    text: i.files ? i.text : stripAnnotationBatch(i.text),
+    ...(i.files ? { files: i.files } : {}),
     mark: INPUT_MARK[i.status],
   }));
 

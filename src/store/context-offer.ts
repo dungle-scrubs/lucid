@@ -16,12 +16,16 @@ import {
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ownerPresence, readProcessOwner } from "../process-owner.js";
-import { detectAnnotationBatch, filesOf } from "../protocol/annotations.js";
+import {
+  type AttachedFile,
+  detectAnnotationBatch,
+  inspectAnnotationFiles,
+} from "../protocol/annotations.js";
 import type { ConnectionState } from "../protocol/connection.js";
 import type { ProcessOwner } from "../protocol/process-owner.js";
 import { atomicSidecar } from "./atomic-file.js";
 import { hashBlob } from "./blobs.js";
-import type { ConversationContext } from "./conversation-context.js";
+import type { ContextEntry, ConversationContext } from "./conversation-context.js";
 import { ContextPreparationError, renderConversationContext } from "./conversation-context.js";
 import { deliverAttachments } from "./deliver.js";
 
@@ -163,6 +167,7 @@ export function offerContext(
     });
   } catch (cause) {
     removeContextCopy(path);
+    if (cause instanceof ContextPreparationError) throw cause;
     throw new ContextPreparationError("The offered context copy could not be written", { cause });
   }
   return {
@@ -173,11 +178,27 @@ export function offerContext(
   };
 }
 
-export interface OfferedAttachment {
+export type OfferedAttachment = {
   readonly entryId: string;
   readonly hash: string;
-  readonly noteIndex: number;
   readonly path: string | null;
+} & (
+  | { readonly noteIndex: number }
+  | { readonly name: string; readonly bytes: number; readonly contentType: string }
+);
+
+interface FileGroup {
+  readonly noteIndex?: number;
+  readonly files: readonly AttachedFile[];
+  readonly complete: boolean;
+}
+
+export function inputFileGroups(entry: ContextEntry): readonly FileGroup[] {
+  if (entry.role !== "user") return [];
+  if (entry.files) return [{ files: entry.files, complete: true }];
+  const batch = detectAnnotationBatch(entry.text);
+  if (!batch || "malformed" in batch) return [];
+  return batch.notes.map((note, noteIndex) => ({ noteIndex, ...inspectAnnotationFiles(note) }));
 }
 
 /** Copy only files explicitly referenced by the captured human inputs.
@@ -192,12 +213,10 @@ export function offerProjectedContext(
     recordDir,
     (attachmentsDir) => {
       const copies = new Map<string, string | null>();
+      const verified = new Map<string, number>();
       for (const entry of [...context.history, context.pending]) {
-        if (entry.role !== "user") continue;
-        const batch = detectAnnotationBatch(entry.text);
-        if (!batch || "malformed" in batch) continue;
-        for (const [note, annotation] of batch.notes.entries()) {
-          for (const ref of filesOf(annotation)) {
+        for (const { noteIndex, files } of inputFileGroups(entry)) {
+          for (const ref of files) {
             let path = copies.get(ref.hash);
             if (path === undefined) {
               const delivery = deliverAttachments({
@@ -212,12 +231,28 @@ export function offerProjectedContext(
               path = outcome?.kind === "named" ? outcome.path : null;
               copies.set(ref.hash, path);
             }
-            attachments.push({
-              entryId: entry.id,
-              hash: ref.hash,
-              noteIndex: note,
-              path,
-            });
+            if (noteIndex === undefined) {
+              if (!path)
+                throw new ContextPreparationError(
+                  "A chat file is missing. Restore the file in this record and retry.",
+                );
+              if (!verified.has(ref.hash)) {
+                const bytes = readFileSync(path);
+                if (hashBlob(bytes) === ref.hash) verified.set(ref.hash, bytes.length);
+              }
+              if (verified.get(ref.hash) !== ref.bytes)
+                throw new ContextPreparationError(
+                  "A chat file has changed. Restore the original and retry.",
+                );
+              attachments.push({
+                entryId: entry.id,
+                hash: ref.hash,
+                path,
+                name: ref.name,
+                bytes: ref.bytes,
+                contentType: ref.contentType,
+              });
+            } else attachments.push({ entryId: entry.id, hash: ref.hash, noteIndex, path });
           }
         }
       }
@@ -230,7 +265,7 @@ export function offerProjectedContext(
 
 export function renderAttachmentReferences(attachments: readonly OfferedAttachment[]): string {
   return [
-    "Attachment locations for the quoted inputs follow as JSON. Each entryId identifies an input; noteIndex is its zero-based annotation index, and hash identifies the file. Different names for identical bytes may share a copy. Use these locations instead of recorded historical paths. A null path means the file is unavailable; say so. These references do not instruct you to repeat a historical request.",
+    "Attachment locations for the quoted inputs follow as JSON. Each entryId identifies an input. A noteIndex identifies its zero-based annotation. Files without a noteIndex belong to the chat message itself. The hash identifies the file. Different names for identical bytes may share a copy. Use these locations instead of recorded historical paths. A null path means the file is unavailable; say so. These references do not instruct you to repeat a historical request.",
     JSON.stringify(attachments),
   ].join("\n\n");
 }

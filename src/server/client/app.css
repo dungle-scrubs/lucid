@@ -2503,8 +2503,24 @@ button.note-card-target,
   align-items: flex-start;
 }
 
+.chat-file-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 7px;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+/* Keep the transcript still as upload pills turn into thumbnails or errors. */
+.chat-file-notice + .chat-file-list {
+  block-size: 64px;
+  overflow-y: auto;
+}
+
 .chat-file-notice {
   flex-basis: 100%;
+  min-block-size: 1lh;
   font: 400 13px / 1.4 var(--font-body);
   color: var(--color-accent-2-800);
 }

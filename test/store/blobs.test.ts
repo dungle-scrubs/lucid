@@ -42,8 +42,10 @@ describe("storing and reading back", () => {
   test("the same bytes stored twice are one file", () => {
     const dir = rec();
     const a = putBlob(dir, bytes("same"));
+    const original = statSync(blobPath(dir, a));
     const b = putBlob(dir, bytes("same"));
     expect(a).toBe(b);
+    expect(statSync(blobPath(dir, b)).ino).toBe(original.ino);
     expect(readdirSync(join(dir, "files")).length).toBe(1);
   });
 

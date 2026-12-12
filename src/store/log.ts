@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+import { type ChatFile, parseChatFiles } from "../protocol/chat-files.js";
 import { comparisonMetadata, validateComparisonSource } from "../protocol/comparison-note.js";
 import { refuseInputAdmission } from "../protocol/reducer.js";
 import { initializeNaming } from "./conversation-naming.js";
@@ -65,6 +66,19 @@ import { withRecordLock } from "./record-identity.js";
 // Durable entry types (the log's own vocabulary)
 // ---------------------------------------------------------------------------
 
+interface QueueMessage {
+  readonly id: string;
+  readonly text: string;
+  readonly mode: "queue";
+}
+
+type ManagedMessage =
+  | { readonly payloadVersion: 1; readonly input: QueueMessage & { readonly files?: never } }
+  | {
+      readonly payloadVersion: 2;
+      readonly input: QueueMessage & { readonly files: readonly ChatFile[] };
+    };
+
 /** One durable log entry: the verbatim input to `foldLog`. */
 export type LogEntry =
   | CursorEntry
@@ -96,15 +110,13 @@ export type LogEntry =
       readonly payloadVersion: 1;
       readonly fact: import("../protocol/context-coverage.js").ContextFact;
     }
-  | {
+  | (ManagedMessage & {
       readonly v: 1;
       readonly at: number;
       readonly src: "managed-input";
       readonly namingEligible: true;
-      readonly payloadVersion: 1;
-      readonly input: { readonly id: string; readonly text: string; readonly mode: "queue" };
       readonly intent: { readonly kind: "requested"; readonly attempt: 0 };
-    }
+    })
   | {
       readonly v: 1;
       readonly at: number;
@@ -232,8 +244,7 @@ const validEntry = (raw: unknown): raw is Envelope => {
 };
 
 /** Narrow an envelope-valid entry to a source this build knows how to
- * fold. The payload is trusted exactly as far as `applyEntry` re-checks
- * it - the same contract the pre-P1 guard had. */
+ * fold. Each known source is validated when the fold processes it. */
 const knownEntry = (e: Envelope): e is LogEntry =>
   (ENTRY_SOURCES as readonly string[]).includes(e.src);
 
@@ -455,6 +466,7 @@ export interface TranscriptEvent {
 }
 
 export interface TranscriptInput {
+  readonly files?: readonly ChatFile[];
   readonly seq: number;
   readonly id: string;
   readonly text: string;
@@ -577,6 +589,20 @@ const applyArtifactMeta = (raw: unknown, titles: Map<string, string>): void => {
   // carrying it folds exactly as one without it.
 };
 
+type ManagedEntry = Extract<LogEntry, { src: "managed-input" }>;
+
+function coerceManagedEntry(entry: ManagedEntry): ManagedEntry {
+  if (entry.input && entry.intent?.kind === "requested" && entry.intent.attempt === 0) {
+    if (entry.payloadVersion === 1 && !Object.hasOwn(entry.input, "files")) return entry;
+    if (entry.payloadVersion === 2 && entry.input.mode === "queue") {
+      // Use the same field order for receipts and context digests as on initial acceptance.
+      const files = parseChatFiles(entry.input.files);
+      if (files) return { ...entry, input: { ...entry.input, files } };
+    }
+  }
+  throw new StoreError("corrupt-log", "Unsupported managed input payload");
+}
+
 const applyEntry = (
   state: ChannelState,
   entry: Extract<
@@ -618,12 +644,6 @@ const applyEntry = (
     case "input":
       return { result: enqueueInput(state, entry.input, entry.at), frame: null };
     case "managed-input":
-      if (
-        entry.payloadVersion !== 1 ||
-        entry.intent?.kind !== "requested" ||
-        entry.intent.attempt !== 0
-      )
-        throw new StoreError("corrupt-log", "Unsupported managed input payload");
       return { result: enqueueManagedInput(state, entry.input, entry.at), frame: null };
     case "credit":
       return { result: grantCredit(state, entry.tokens, entry.at), frame: null };
@@ -656,6 +676,7 @@ const collectTranscript = (
       seq: result.record.seq,
       id: entry.input.id,
       text: entry.input.text,
+      ...(entry.src === "managed-input" && entry.input.files ? { files: entry.input.files } : {}),
       mode: entry.input.mode,
       status: "outstanding",
     });
@@ -867,7 +888,8 @@ const walk = (
             }
           }
         } else {
-          const { result, frame } = applyEntry(state, parsed, secret);
+          const entry = parsed.src === "managed-input" ? coerceManagedEntry(parsed) : parsed;
+          const { result, frame } = applyEntry(state, entry, secret);
           if (result.verdict !== "accepted") {
             // lucid appends only entries its own reducer accepted, so a
             // refused FRAME or CREDIT entry is log/reducer disagreement -
@@ -890,7 +912,7 @@ const walk = (
               parsed.namingEligible === true
             )
               namingEligible = true;
-            collectTranscript(transcript, parsed as LogEntry, frame, result);
+            collectTranscript(transcript, entry, frame, result);
             state = result.state;
             entries += 1;
             if (collectFrom !== undefined && offset >= collectFrom && result.effects.length > 0)
@@ -1416,7 +1438,9 @@ export const createLog = (
         return {
           line: null,
           result:
-            accepted.text === input.text && accepted.mode === "queue"
+            accepted.files === undefined &&
+            accepted.text === input.text &&
+            accepted.mode === "queue"
               ? { inputId: accepted.id, kind: "replay" }
               : { kind: "conflict" },
         };

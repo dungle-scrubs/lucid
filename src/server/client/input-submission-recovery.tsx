@@ -32,7 +32,20 @@ export function InputRecovery(props: InputRecoveryProps) {
           : (reason ?? "Retry checks this same request. It does not add a second prompt.")}
       </p>
       {state.text === null ? null : (
-        <pre className="input-recovery-text">{clampSnippet(stripAnnotationBatch(state.text))}</pre>
+        <pre className="input-recovery-text">
+          {clampSnippet(
+            state.status === "unresolved" && state.files
+              ? state.text
+              : stripAnnotationBatch(state.text),
+          )}
+        </pre>
+      )}
+      {state.status === "unresolved" && state.files && (
+        <ul>
+          {state.files.map((file) => (
+            <li key={file.hash}>{file.name}</li>
+          ))}
+        </ul>
       )}
       <div className="card-actions">
         {state.status === "invalid" ? (

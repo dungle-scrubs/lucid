@@ -1,10 +1,5 @@
 import { shellCommand } from "../cli/invocation.js";
-import {
-  ANNOTATION_FENCE,
-  composeAnnotationPrompt,
-  detectAnnotationBatch,
-  inspectAnnotationFiles,
-} from "../protocol/annotations.js";
+import { composeAnnotationPrompt } from "../protocol/annotations.js";
 import type {
   ConnectionFact,
   NativeOfferDelivery,
@@ -12,6 +7,7 @@ import type {
 } from "../protocol/connection.js";
 import { currentListener } from "../protocol/connection.js";
 import {
+  inputFileGroups,
   offerContext,
   offerProjectedContext,
   renderAttachmentReferences,
@@ -87,25 +83,9 @@ export function prepareNativeFeedback(
       message: "Connect the intended native session before delivering feedback.",
       reason: "listener-not-ready",
     };
-  const fileState = (entry: typeof captured.context.pending): "none" | "valid" | "invalid" => {
-    if (entry.role !== "user" || !entry.text.includes(ANNOTATION_FENCE)) return "none";
-    const batch = detectAnnotationBatch(entry.text);
-    if (!batch || "malformed" in batch) return "none";
-    let found = false;
-    for (const note of batch.notes) {
-      const refs = inspectAnnotationFiles(note);
-      if (!refs.complete) return "invalid";
-      found ||= refs.files.length > 0;
-    }
-    return found ? "valid" : "none";
-  };
-  let attachmentState = fileState(captured.context.pending);
-  for (const entry of captured.context.history) {
-    if (attachmentState === "invalid") break;
-    const state = fileState(entry);
-    if (state !== "none") attachmentState = state;
-  }
-  const needsFiles = attachmentState !== "none";
+  const groups = [...captured.context.history, captured.context.pending].flatMap(inputFileGroups);
+  const incomplete = groups.some((group) => !group.complete);
+  const needsFiles = incomplete || groups.some((group) => group.files.length > 0);
   if (needsFiles && transport.files !== "local")
     return {
       kind: "held",
@@ -141,7 +121,9 @@ export function prepareNativeFeedback(
       text:
         comparison.kind === "ready"
           ? comparison.contextPrompt
-          : composeAnnotationPrompt(captured.context.pending.text),
+          : captured.context.pending.files
+            ? captured.context.pending.text
+            : composeAnnotationPrompt(captured.context.pending.text),
     },
   };
   const conversationId = captured.state.conversationId;
@@ -153,7 +135,7 @@ export function prepareNativeFeedback(
   };
   if (needsFiles) {
     try {
-      if (attachmentState === "invalid") throw new Error("Attachment metadata is incomplete");
+      if (incomplete) throw new Error("Attachment metadata is incomplete");
       // Extract references from recorded inputs: composed teaching contains an example annotation fence.
       // Only attachment paths are advertised; the generic sidecar retains the recorded context.
       offered = offerProjectedContext(host.dir, captured.context, {

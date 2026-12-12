@@ -18,6 +18,7 @@ export const renderLines = (view: TuiView): readonly string[] => {
   // continuation escapes the conversation's gutter.
   const body = view.lines.flatMap((line) => {
     const rows = line.text.split("\n");
+    for (const file of line.files ?? []) rows.push(`Attached file · ${file.name}`);
     const lead = line.kind === "agent" ? (line.aborted ? "  ⌁ " : "  ") : `  ${line.mark ?? "…"} `;
     return rows.map((row, i) => (i === 0 ? `${lead}${row}` : `${" ".repeat(lead.length)}${row}`));
   });
