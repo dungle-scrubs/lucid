@@ -46,6 +46,7 @@ import {
   ARTIFACT_TITLE_MAX,
   artifactDisplayName as displayName,
 } from "../../protocol/artifact-title.js";
+import { CHAT_FILES_MAX, type ChatFile } from "../../protocol/chat-files.js";
 import { comparisonMetadata } from "../../protocol/comparison-note.js";
 import type { CompatibilityDiagnostic } from "../../protocol/compatibility.js";
 import type { ExecutionView } from "../../protocol/execution-view.js";
@@ -149,6 +150,7 @@ import { isReadOnly, versionState } from "./version-state.js";
 const POLL_MS = 500;
 
 interface Line {
+  readonly files?: Msg["files"];
   readonly delivery?: Msg["delivery"];
   readonly nativeRefusal?: boolean;
   readonly kind: "agent" | "human";
@@ -282,6 +284,7 @@ const linesToMessages = (lines: readonly Line[]): Msg[] =>
       ...(l.seq === undefined ? {} : { seq: l.seq }),
       role: l.kind === "agent" ? ("assistant" as const) : ("user" as const),
       text: l.text,
+      ...(l.files ? { files: l.files } : {}),
       ...(l.event === "tool" ? { tool: true } : {}),
       ...(l.event === "comparison-held" ? { note: true } : {}),
       ...(l.event === "error" || l.event === "limit"
@@ -701,6 +704,13 @@ const Message = (): React.ReactElement => {
           <div className="body">
             <MessagePrimitive.Parts />
           </div>
+          {one?.files && (
+            <span className="note-card-files">
+              {one.files.map((file) => (
+                <SentFileChip key={file.hash} file={file} />
+              ))}
+            </span>
+          )}
           <NativeInputDelivery delivery={one?.delivery} />
         </div>
       </MessagePrimitive.If>
@@ -927,6 +937,19 @@ const ComposerSettings = ({
   );
 };
 
+function chatFileProblem(
+  uploading: readonly Uploading[],
+  files: readonly ChatFile[],
+  refusals: readonly Refusal[],
+): string | null {
+  if (uploading.length) return "Wait for uploads to finish before sending.";
+  if (refusals.some((r) => r.name !== null))
+    return "A file could not be attached. Dismiss the error before sending without it.";
+  if (files.length > CHAT_FILES_MAX)
+    return `Remove files until you have at most ${CHAT_FILES_MAX} per message.`;
+  return null;
+}
+
 const Thread = ({
   pending,
   onSendNotes,
@@ -1020,7 +1043,8 @@ const Thread = ({
   // file dropped on the composer still attaches: storing one is a lucid
   // act, not a driving act.
   const interactive = driver.profile === "interactive";
-  const hasFiles = uploading.length > 0 || attachments.length > 0;
+  const fileProblem = chatFileProblem(uploading, attachments, refusals);
+  const hasFiles = fileProblem !== null || attachments.length > 0;
   const inputBlocked = comparisonBlocked || recovery.busy || recovery.state.status !== "idle";
   return (
     <ThreadPrimitive.Root className={dead ? "thread-root dead" : "thread-root"}>
@@ -1170,8 +1194,7 @@ const Thread = ({
           <div className="attached">
             {hasFiles ? (
               <div className="chat-file-notice" id="chat-file-notice" role="status">
-                Chat can’t send files yet. Remove the files to send text, or attach them to a
-                document note.
+                {fileProblem ?? "Add a message and press Enter to send it with these files."}
               </div>
             ) : null}
             {uploading.map((u) => (
@@ -1183,7 +1206,7 @@ const Thread = ({
                   key={a.hash}
                   name={a.name}
                   url={a.url}
-                  onRemove={() => onRemoveAttachment(a.hash)}
+                  onRemove={inputBlocked ? undefined : () => onRemoveAttachment(a.hash)}
                 />
               ) : (
                 <PillChip
@@ -1191,7 +1214,7 @@ const Thread = ({
                   name={a.name}
                   contentType={a.contentType}
                   bytes={a.bytes}
-                  onRemove={() => onRemoveAttachment(a.hash)}
+                  onRemove={inputBlocked ? undefined : () => onRemoveAttachment(a.hash)}
                 />
               ),
             )}
@@ -1209,7 +1232,7 @@ const Thread = ({
         <HeadlessFallbackLabel />
         <ComposerPrimitive.Root
           onSubmit={(event) => {
-            if (hasFiles) event.preventDefault();
+            if (fileProblem || inputBlocked || dead) event.preventDefault();
           }}
           className={dragOver ? "composer dragover" : invite ? "composer inviting" : "composer"}
           onDragOver={(e) => {
@@ -1227,7 +1250,7 @@ const Thread = ({
             e.preventDefault();
             setDragOver(false);
             const files = e.dataTransfer?.files;
-            if (files !== undefined && files.length > 0) onAttach(files);
+            if (!inputBlocked && !dead && files !== undefined && files.length > 0) onAttach(files);
           }}
         >
           <ComposerPrimitive.Input
@@ -1241,7 +1264,7 @@ const Thread = ({
                 : inputBlocked
                   ? "Resolve the saved send to continue…"
                   : dragOver
-                    ? "Drop to store a file. Chat can’t send files yet."
+                    ? "Drop to attach files to this message."
                     : interactive
                       ? "Interject…"
                       : "Send a message…"
@@ -1250,9 +1273,8 @@ const Thread = ({
             aria-label={interactive ? "Interject" : "Message"}
             aria-describedby={hasFiles ? "chat-file-notice" : undefined}
             title={
-              hasFiles
-                ? "Remove files to send text."
-                : "Enter to send text. Shift+Enter for a new line. Pasted files are stored but cannot be sent in chat."
+              fileProblem ??
+              "Enter to send. Shift+Enter for a new line. Paste files to attach them."
             }
             onPaste={(e) => {
               // assistant-ui's own paste path needs an attachments adapter
@@ -1271,14 +1293,15 @@ const Thread = ({
                   type="button"
                   className="composer-attach"
                   aria-label="Attach a file"
-                  title="Store a file in this conversation. Chat cannot send it to the agent."
-                  disabled={dead}
+                  title="Attach files to your message. Each file can be up to 25 MB."
+                  disabled={dead || inputBlocked}
                   onClick={() => attachmentPicker.current?.click()}
                 >
                   <span aria-hidden="true">+</span>
                 </button>
                 <input
                   ref={attachmentPicker}
+                  disabled={dead || inputBlocked}
                   type="file"
                   multiple
                   hidden
@@ -2119,6 +2142,9 @@ const App = (): React.ReactElement => {
   const [marksBelow, setMarksBelow] = React.useState<readonly number[]>([]);
   const {
     files: attached,
+    reset: resetChatFiles,
+    restore: restoreChatFiles,
+    snapshot: chatSnapshot,
     uploading,
     refusals,
     attach: attachFiles,
@@ -2412,7 +2438,11 @@ const App = (): React.ReactElement => {
   );
 
   const performSubmission = React.useCallback(
-    async (text?: string, artifactId?: string): Promise<InputSubmissionResult> => {
+    async (
+      text?: string,
+      artifactId?: string,
+      files?: readonly ChatFile[],
+    ): Promise<InputSubmissionResult> => {
       if (submissionActive.current || (text !== undefined && recoveryLocked))
         return { status: "blocked", reason: "Wait for the current send to finish." };
       submissionActive.current = true;
@@ -2424,7 +2454,9 @@ const App = (): React.ReactElement => {
       setSubmissionReason(text === undefined ? "Checking this saved send." : null);
       try {
         const result =
-          text === undefined ? await submission.retry() : await submission.submit(text, artifactId);
+          text === undefined
+            ? await submission.retry()
+            : await submission.submit(text, artifactId, files);
         setSubmissionReason(result.status === "accepted" ? null : result.reason);
         if (result.status === "uncertain" && result.reload) setDead(true);
         if (result.status === "accepted" || result.status === "refused") {
@@ -2456,7 +2488,10 @@ const App = (): React.ReactElement => {
                 ? { ...prior, [key]: queued.slice(batch.notes.length) }
                 : prior;
             });
-          } else if (result.status === "refused") composerRestore.current?.setText(originalText);
+          } else if (result.status === "refused") {
+            composerRestore.current?.setText(originalText);
+            if (result.files) restoreChatFiles(result.files);
+          } else if (originalArtifact === null) resetChatFiles();
           if (result.status === "refused") {
             if (originalArtifact === null) addRefusal(null, `Not sent: ${result.reason}`);
             else setRefusal(result.reason);
@@ -2473,7 +2508,7 @@ const App = (): React.ReactElement => {
         refreshSubmission();
       }
     },
-    [submission, messages.length, addRefusal, recoveryLocked],
+    [submission, messages.length, addRefusal, recoveryLocked, resetChatFiles, restoreChatFiles],
   );
 
   React.useEffect(() => {
@@ -3460,13 +3495,20 @@ const App = (): React.ReactElement => {
         .filter((p) => p.type === "text")
         .map((p) => p.text ?? "")
         .join("");
-      if (text.trim() === "" || token === null || dead || hasChatFiles) {
+      const files = chatSnapshot();
+      if (
+        text.trim() === "" ||
+        token === null ||
+        dead ||
+        !files ||
+        chatFileProblem(uploading, files, refusals)
+      ) {
         composerRestore.current?.setText(text);
         return;
       }
-      await performSubmission(text);
+      await performSubmission(text, undefined, files.length ? files : undefined);
     },
-    [token, dead, hasChatFiles, performSubmission],
+    [token, dead, uploading, refusals, chatSnapshot, performSubmission],
   );
 
   // A save is an artifact version entry, not an input, so it is not in the

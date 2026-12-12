@@ -276,13 +276,27 @@ claimed media type or filename extension to decide whether to inline content.
 Inline only when the whole resulting input fits `TEXT_MAX`; otherwise name
 a temporary context copy outside the record. Binary files use that copy too.
 Copies are private to the user, never paths into any record, and are cleaned
-up by the conversation lifecycle. A missing blob is described in the input;
-it does not silently disappear or prevent the rest of the turn from running.
+up by the conversation lifecycle. A missing note attachment is identified
+in the managed offer. A missing or changed chat file holds the turn until
+the original bytes are restored and the turn is retried.
 
-To send a file to the agent, attach it to a document note. Ordinary chat
-messages carry text only. While a file is uploading or attached in chat,
-Lucid keeps the draft and blocks sending. Removing the file from the draft
-lets the user send the text. The stored copy remains in the record.
+In a managed conversation, type a message, attach or paste files and press
+Enter once uploads finish. A message can include up to 16 files. Picking the
+same bytes twice adds one file. Files with the same name but different bytes
+stay separate. Removing a file leaves its stored copy in the record and
+excludes it from the draft. A failed upload blocks sending until dismissed.
+
+Current native listeners and older text-only sessions cannot receive chat
+files. Lucid refuses the send and keeps the draft editable. Remove the files
+to send text or use a managed conversation. If the conversation becomes
+native after acceptance, delivery waits for a transport with file access.
+A sent chip means the file belongs to that message. It does not confirm
+that an agent opened the file.
+
+**Compatibility.** Open records that contain file messages with a build that
+supports managed input payload version 2. Older readers, including 0.8.1,
+report the entire record as unreadable. Existing text and annotation records
+remain readable without migration.
 
 An annotation's files belong on the note they support, inside the same
 annotation fence. Attachment metadata includes hash, byte count, content type,
@@ -311,8 +325,14 @@ accepted transcript, including applied inputs, rather than raw attempted
 entries. Source-protocol `input-id-reused` semantics remain unchanged.
 One-note annotation receipts include `noteIndex: 0` alongside `inputId`.
 
-Comparison note entry uses the recovery controller below. Ordinary send
-controls retain their existing submission behavior.
+A file message uses `{id, chat: {text, files}}`. Each reference carries
+`hash`, `bytes`, `name` and `contentType`. The text stays verbatim. A reference
+change, including reordering or omission, conflicts with the accepted ID.
+The browser stores the exact request in the same tab before sending.
+Retry after reload uses the original ID and body. A refusal restores the text
+and file references for editing. If an old server refuses a first send,
+upgrade the server before trying again. For an unconfirmed earlier send,
+use the upgraded server to check the original receipt.
 
 Before sending a comparison note, the controller writes and reads back its
 versioned request identity and exact body in per-tab session storage. It

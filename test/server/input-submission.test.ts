@@ -3,8 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServe } from "../../src/cli/serve.js";
+import { encodeAnnotationBatch } from "../../src/protocol/annotations.js";
+import type { ChatFile } from "../../src/protocol/chat-files.js";
 import { createInputSubmission } from "../../src/server/client/input-submission.js";
-import { createConversationHost } from "../../src/store/conversation-host.js";
+import { offerProjectedContext } from "../../src/store/context-offer.js";
+import { createConversationHost, viewConversation } from "../../src/store/conversation-host.js";
 import { createConversationRecord } from "../../src/store/store.js";
 
 class TabStorage {
@@ -195,6 +198,133 @@ test("a lost response survives reload and server restart without sending another
     } finally {
       host.close();
     }
+  } finally {
+    await server.close();
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("a lost chat receipt reopens with the original files and refuses changed retries", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lucid-file-receipt-"));
+  const conversationId = "file-retry";
+  const { paths } = createConversationRecord(root, conversationId);
+  let server = await startServe({ rootDir: root, port: 0 });
+  const url = () => `${server.url}/api/conversations/${conversationId}`;
+  const headers = () => ({ "x-lucid-token": server.token });
+  const storage = new TabStorage();
+  const sent: string[] = [];
+  const post = async (body: string) =>
+    fetch(`${url()}/input`, {
+      method: "POST",
+      headers: { ...headers(), "content-type": "application/json" },
+      body,
+    });
+  const options = {
+    storage,
+    conversationId,
+    mintId: () => "chat-file",
+    send: async (body: string) => {
+      sent.push(body);
+      return post(body);
+    },
+  };
+  try {
+    const files: ChatFile[] = [];
+    for (const data of [Buffer.from("hello"), Buffer.from([0, 255])]) {
+      const uploaded = await fetch(`${url()}/attachments`, {
+        method: "POST",
+        headers: {
+          ...headers(),
+          "x-lucid-filename": "example.bin",
+          "content-type": "application/octet-stream",
+        },
+        body: data,
+      });
+      expect(uploaded.ok).toBe(true);
+      const { hash, bytes, contentType, name } = (await uploaded.json()) as ChatFile;
+      files.push({ name, hash, contentType, bytes });
+    }
+    const [original] = files;
+    if (!original) throw Error("Missing test upload");
+    const text =
+      "Read this example verbatim\n" +
+      encodeAnnotationBatch({
+        artifactId: "sample",
+        version: 1,
+        notes: [{ note: "example", spots: [], files: [{ ...original, hash: "e".repeat(64) }] }],
+      });
+    let receipt: unknown;
+    const first = createInputSubmission({
+      ...options,
+      send: async (body) => {
+        const response = await options.send(body);
+        receipt = await response.json();
+        throw Error("response lost");
+      },
+    });
+    expect((await first.submit(text, undefined, files)).status).toBe("uncertain");
+    expect(receipt).toEqual({ inputId: "chat-file", seq: 1, verdict: "accepted" });
+    expect(JSON.parse(sent[0] ?? "null")).toEqual({ id: "chat-file", chat: { text, files } });
+    await server.close();
+    server = await startServe({ rootDir: root, port: 0 });
+    const restored = createInputSubmission(options);
+    expect(restored.current()).toMatchObject({ status: "unresolved", text, files });
+    expect(sent).toHaveLength(1);
+    const transcript = (await (await fetch(url(), { headers: headers() })).json()) as {
+      lines: unknown[];
+    };
+    expect(transcript.lines[0]).toMatchObject({ files, text });
+    expect(transcript.lines[0]).not.toHaveProperty("batch");
+    const host = createConversationHost(paths.dir, {
+      now: () => 1,
+      presence: () => undefined,
+      executorLease: () => false,
+      onEffect: () => {},
+      onRecord: () => {},
+    });
+    try {
+      expect(host.submitInput({ id: "chat-file", text })).toMatchObject({
+        verdict: "refused",
+        issue: "E-COMP-06",
+      });
+      const context = host.captureDispatch("chat-file", 0).context;
+      expect(context.pending).toMatchObject({ text, files });
+      const offered = offerProjectedContext(paths.dir, context);
+      try {
+        expect(offered.attachments.map((a) => a.hash)).toEqual(files.map((f) => f.hash));
+      } finally {
+        offered.close();
+      }
+    } finally {
+      host.close();
+    }
+    rmSync(join(paths.dir, "files", original.hash));
+    expect((await restored.retry()).status).toBe("accepted");
+    expect(sent[1]).toBe(sent[0]);
+    for (const body of [
+      { text },
+      { chat: { text, files: [...files].reverse() } },
+      { chat: { text, files: [files[1]] } },
+      { chat: { text, files: [{ ...files[0], name: "other.bin" }, files[1]] } },
+    ]) {
+      const response = await post(JSON.stringify({ id: "chat-file", ...body }));
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: "E-COMP-06" });
+    }
+    for (const body of [
+      { text, files },
+      { text, chat: { text, files } },
+      { chat: { text, files } },
+      { chat: { text, files: [] } },
+      { chat: { text, files: [files[1], files[1]] } },
+      { chat: { text, files: [{ ...files[1], path: "old" }] } },
+      { chat: { text, files: [{ ...files[1], bytes: 1 }] } },
+    ]) {
+      expect(await (await post(JSON.stringify({ id: "other", ...body }))).json()).toMatchObject({
+        verdict: "refused",
+      });
+    }
+    expect(viewConversation(paths.dir).transcript.inputs).toHaveLength(1);
   } finally {
     await server.close();
     rmSync(root, { force: true, recursive: true });

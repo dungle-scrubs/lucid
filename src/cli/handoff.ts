@@ -147,7 +147,7 @@ export async function runHandoff(
           "E-HUB-02",
           409,
         );
-      if (firstInput.text !== request.continuation.text)
+      if (firstInput.files || firstInput.text !== request.continuation.text)
         throw new HubError(
           "This continuation ID was used with different text. Use a new creation ID.",
           "E-HUB-02",
@@ -215,7 +215,7 @@ export async function runHandoff(
         const receipt = host
           .snapshot()
           .transcript.inputs.find((input) => input.id === request.continuation.inputId);
-        if (!receipt || receipt.text !== request.continuation.text)
+        if (!receipt || receipt.files || receipt.text !== request.continuation.text)
           throw new HubError(
             "This continuation ID was used with different text. Use a new input ID.",
             "E-HUB-02",

@@ -246,8 +246,13 @@ including an unsupported payload shape for a known kind, holds preparation
 until an upgraded projector can read it. Attachment references encoded in
 input text remain quoted with that input; unreferenced uploaded blobs do not
 become conversation context. The projected offer copies files referenced by
-human annotation inputs and supplies a manifest keyed to input, note, and
-blob identity. Historical paths remain quoted data; the manifest names current
+human chat messages and annotations. Each manifest entry identifies its
+input and blob. An annotation also carries a note index. Files on chat
+messages are explicit metadata, so quoted annotation examples do not add
+files to the offer. Managed preparation checks the offered bytes against
+each recorded size and digest before dispatch. Missing or changed chat
+files hold the turn. Native preparation requires verified local file access
+for both current and historical attachments. Historical paths remain quoted data; the manifest names current
 copies or explicitly reports a missing file. Different blobs with the same
 filename retain separate copies. The offered text is also returned for budget
 accounting before dispatch.

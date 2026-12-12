@@ -50,6 +50,8 @@ import { validateArtifactLinks } from "../links/validate-artifact-links.js";
 import { ownerPresence, readProcessOwner, terminalPresence } from "../process-owner.js";
 import type { ArtifactLinkRefusal } from "../protocol/artifact-links.js";
 import { linkRefusal } from "../protocol/artifact-links.js";
+import { type ChatFile, parseChatFiles } from "../protocol/chat-files.js";
+import { comparisonMetadata } from "../protocol/comparison-note.js";
 import type {
   ConnectionControl,
   ConnectionFact,
@@ -116,7 +118,8 @@ import {
   reduceApproval,
 } from "../protocol/native-approvals.js";
 import { sameProcessOwner } from "../protocol/process-owner.js";
-import { enqueueManagedInput, inputFrame } from "../protocol/reducer.js";
+import { enqueueManagedInput, inputFrame, refuseInputAdmission } from "../protocol/reducer.js";
+import { getBlob, hashBlob } from "./blobs.js";
 import { DiscoveryIndex } from "./discovery.js";
 import {
   captureDispatchContext,
@@ -349,7 +352,12 @@ export interface ConversationHost {
   writeExecution(fact: unknown, applicable?: () => boolean): ReduceResult;
   reconcileExecution(inputId: string, expectedAttempt: number): ReduceResult;
   acceptInput(
-    input: { readonly id: string; readonly text: string; readonly mode: "queue" },
+    input: {
+      readonly files?: readonly ChatFile[];
+      readonly id: string;
+      readonly text: string;
+      readonly mode: "queue";
+    },
     options?: { readonly completeSettings?: DriverChoice; readonly managed?: boolean },
   ):
     | {
@@ -1792,12 +1800,33 @@ export const createConversationHost = (dir: string, deps: HostDeps): Conversatio
     },
     acceptInput: (input, options = {}) => {
       const at = deps.now();
-      let conflict = false;
+      let failure: string | undefined;
       let acceptedSeq = 0;
       const result = transactDynamic((state) => {
         // append refreshes the transcript under its lock before this lookup.
         const previous = log.acceptedInput(input.id);
-        if (previous && previous.text === input.text && previous.mode === input.mode) {
+        const files = input.files === undefined ? undefined : parseChatFiles(input.files);
+        const refuse = (message: string) => {
+          failure = message;
+          return {
+            entry: null,
+            frame: null,
+            result: refuseInputAdmission(
+              state,
+              { id: input.id, text: input.text, mode: input.mode },
+              "invalid-input",
+              at,
+            ),
+          };
+        };
+        if (files === null) return refuse("Invalid chat files. Remove them and attach them again.");
+        if (previous) {
+          if (
+            previous.text !== input.text ||
+            previous.mode !== input.mode ||
+            JSON.stringify(previous.files) !== JSON.stringify(files)
+          )
+            return refuse("E-COMP-06");
           acceptedSeq = previous.seq;
           return {
             entry: null,
@@ -1817,8 +1846,24 @@ export const createConversationHost = (dir: string, deps: HostDeps): Conversatio
             },
           };
         }
-        conflict = previous !== undefined;
-        const result = options.managed
+        if (files) {
+          if (
+            requiresNativeConnection(state) ||
+            (state.attachment && !supportsManagedInput(state.attachment.capabilities))
+          )
+            return refuse(
+              "This session cannot receive files. Use a managed conversation or remove the files to send text.",
+            );
+          if (comparisonMetadata(input.text).kind !== "none")
+            return refuse("Send the comparison note separately from chat files.");
+          for (const file of files) {
+            const bytes = getBlob(dir, file.hash);
+            if (!bytes || bytes.length !== file.bytes || hashBlob(bytes) !== file.hash)
+              return refuse("An attached file is unavailable. Remove it and attach it again.");
+          }
+        }
+        const managed = options.managed || files !== undefined;
+        const result = managed
           ? enqueueManagedInput(state, input, at)
           : enqueueInput(state, input, at);
         if (result.verdict === "accepted") {
@@ -1826,13 +1871,17 @@ export const createConversationHost = (dir: string, deps: HostDeps): Conversatio
           if (options.completeSettings) completeLegacyPreference(dir, options.completeSettings);
         }
         return {
-          entry: options.managed
+          entry: managed
             ? {
                 v: 1,
                 at,
                 src: "managed-input",
-                payloadVersion: 1,
-                input,
+                ...(files
+                  ? { payloadVersion: 2 as const, input: { ...input, files } }
+                  : {
+                      payloadVersion: 1 as const,
+                      input: { id: input.id, mode: input.mode, text: input.text },
+                    }),
                 namingEligible: true,
                 intent: { kind: "requested", attempt: 0 },
               }
@@ -1843,7 +1892,7 @@ export const createConversationHost = (dir: string, deps: HostDeps): Conversatio
       });
       return result.verdict === "accepted"
         ? { verdict: "accepted", receipt: { inputId: input.id, seq: acceptedSeq } }
-        : { verdict: "refused", issue: conflict ? "E-COMP-06" : result.issue };
+        : { verdict: "refused", issue: failure ?? result.issue };
     },
     decideApproval: (raw, available) => writeApproval(raw, "browser", available),
     writeApproval: (raw, applicable) => writeApproval(raw, "executor", applicable),

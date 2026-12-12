@@ -31,6 +31,7 @@ import {
 import { acquirePresence, type PresenceHandle, presenceHeld } from "../../src/store/presence.js";
 import { replaceLocation } from "../../src/store/settings.js";
 import { createConversationRecord } from "../../src/store/store.js";
+import { chatUploads } from "../helpers/chat-files.js";
 import { attach } from "../protocol/helpers.js";
 
 interface BoundFixture {
@@ -5467,6 +5468,59 @@ test("only an unsent bound-native input advertises cancellation, and cancellatio
     });
     f.controls.probe = () => undefined;
     expect(f.status().inputs[1]).toMatchObject({ state: "delivery-uncertain", actions: [] });
+  } finally {
+    f.close();
+  }
+});
+
+test("native chat files require explicit support in pending input and history", () => {
+  const f = boundFixture(false);
+  try {
+    const owner = readProcessOwner(process.pid);
+    if (!owner) throw Error("Missing test owner");
+    const { files, check } = chatUploads(f.paths.dir);
+    const [original] = files;
+    if (!original) throw Error("Missing test upload");
+    const chat = { id: "chat", mode: "queue" as const, text: "Read both files", files };
+    const accepted = f.host.acceptInput(chat);
+    expect(accepted.verdict).toBe("accepted");
+    f.controls.registration = { ...f.controls.registration, owner };
+    expect(
+      f.host.writeConnection({
+        actionId: crypto.randomUUID(),
+        binding: f.controls.registration,
+        kind: "bound",
+      }).verdict,
+    ).toBe("accepted");
+    f.acquire();
+    expect(f.host.writeConnection(f.enableFact()).verdict).toBe("accepted");
+    expect(f.host.acceptInput(chat)).toEqual(accepted);
+    expect(f.host.acceptInput({ ...chat, id: "new" })).toMatchObject({
+      verdict: "refused",
+      issue: expect.stringContaining("cannot receive files"),
+    });
+    expect(
+      f.host.acceptInput({ id: "later", mode: "queue", text: "Discuss the results" }).verdict,
+    ).toBe("accepted");
+    const transport = { encode: (text: string) => text, maxBytes: 100_000 };
+    for (const id of ["chat", "later"]) {
+      expect(prepareNativeFeedback(f.host, id, transport)).toMatchObject({
+        kind: "held",
+        reason: "transport-unverified",
+      });
+      const result = prepareNativeFeedback(f.host, id, { ...transport, files: "local" });
+      if (result.kind !== "ready") throw Error(result.message);
+      try {
+        check(result.payload, "chat");
+      } finally {
+        result.discard();
+      }
+    }
+    rmSync(join(f.paths.dir, "files", original.hash));
+    expect(prepareNativeFeedback(f.host, "later", { ...transport, files: "local" })).toMatchObject({
+      kind: "held",
+      reason: "context-unavailable",
+    });
   } finally {
     f.close();
   }

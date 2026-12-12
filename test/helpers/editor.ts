@@ -50,10 +50,12 @@ w.HTMLElement.prototype.scrollIntoView = () => {};
 Object.assign(w, {
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 });
+let refreshMessages: (() => void) | undefined;
 const polls = new Set<() => void>();
 Object.assign(w, {
   setInterval(fn: () => void, ms: number) {
     if (ms === 2000) polls.add(fn);
+    if (ms === 500) refreshMessages = fn;
     return fn;
   },
   clearInterval(fn: () => void) {
@@ -66,13 +68,29 @@ const save = Promise.withResolvers<void>();
 const upload = Promise.withResolvers<void>();
 const saves: string[] = [];
 const inputs: string[] = [];
+const chatFile = { hash: "a".repeat(64), bytes: 4, name: "paper.png", contentType: "image/png" };
+if (scenario === "chat restored refusal") {
+  const id = "restored";
+  w.sessionStorage.setItem(
+    "lucid:unresolved-input:v1:probe",
+    JSON.stringify({
+      artifactId: null,
+      conversationId: "probe",
+      inputId: id,
+      version: 2,
+      body: JSON.stringify({ id, chat: { text: "Look at this image", files: [chatFile] } }),
+    }),
+  );
+}
+const lines: unknown[] = [];
+const chatScenario = scenario?.startsWith("chat ");
 const initialVersion = scenario === "pick older" || scenario === "pick then type" ? 2 : 1;
 let latest = initialVersion;
 let requested = false;
 Object.assign(globalThis, {
   fetch: async (path: string, opts: RequestInit) => {
     if (path === "/api/session") return Response.json({ token: "fixture" });
-    if (path.includes("?approvalRevision")) return Response.json({ lines: [], status: "idle" });
+    if (path.includes("?approvalRevision")) return Response.json({ lines, status: "idle" });
     if (path.endsWith("/artifacts"))
       return Response.json({
         artifacts: [
@@ -90,13 +108,9 @@ Object.assign(globalThis, {
       return new Response("data", { headers: { "content-type": "image/png" } });
     if (path.endsWith("/attachments")) {
       await upload.promise;
-      if (scenario === "chat files" || scenario === "chat warning")
-        return Response.json({
-          hash: "a".repeat(64),
-          bytes: 4,
-          name: "paper.png",
-          contentType: "image/png",
-        });
+      if (scenario === "chat failed upload")
+        return Response.json({ error: "attachment-too-large" }, { status: 413 });
+      if (chatScenario) return Response.json(chatFile);
       return Response.json({
         hash: "a".repeat(64),
         bytes: 4,
@@ -106,6 +120,25 @@ Object.assign(globalThis, {
     }
     if (path.endsWith("/input")) {
       inputs.push(String(opts.body));
+      if (chatScenario) {
+        const { id, chat, text } = JSON.parse(String(opts.body));
+        if (
+          (scenario === "chat refusal" || scenario === "chat restored refusal") &&
+          inputs.length === 1
+        )
+          return Response.json(
+            { verdict: "refused", inputId: id, error: "This session cannot receive files." },
+            { status: 400 },
+          );
+        if (scenario === "chat retry" && inputs.length === 1) throw Error("Lost response");
+        lines.push({
+          kind: "human",
+          seq: lines.length + 1,
+          text: chat?.text ?? text,
+          files: chat?.files,
+        });
+        return Response.json({ verdict: "accepted", inputId: id });
+      }
       return Response.json({}, { status: 409 });
     }
     if (/\/doc\/\d+$/.test(path)) {
@@ -168,6 +201,21 @@ async function chatFiles() {
     act(async () =>
       document.querySelector<HTMLButtonElement>(".attached .imgchip button")?.click(),
     );
+  if (scenario === "chat restored refusal") {
+    assert.equal(inputs.length, 0);
+    assert.match(document.querySelector(".input-recovery")?.textContent ?? "", /paper.png/);
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>(".input-recovery .primary")?.click(),
+    );
+    assert.equal(inputs.length, 1);
+    assert.equal(box.value, message);
+    assert.match(document.querySelector(".attached .imgchip")?.textContent ?? "", /paper.png/);
+    await send();
+    const retried = JSON.parse(inputs[1] ?? "null");
+    assert.notEqual(retried.id, "restored");
+    assert.deepEqual(retried.chat, { text: message, files: [chatFile] });
+    return;
+  }
   if (scenario === "chat warning") {
     assert.ok(!warning());
     await editText(box, message);
@@ -192,27 +240,73 @@ async function chatFiles() {
   assert.equal(inputs.length, 0, "do not send during upload");
   assert.equal(box.value, message);
   await act(async () => upload.resolve());
+  if (scenario === "chat failed upload") {
+    await send();
+    assert.equal(inputs.length, 0);
+    assert.equal(box.value, message);
+    assert.match(document.querySelector(".attached")?.textContent ?? "", /Dismiss/);
+    await act(async () => document.querySelector<HTMLButtonElement>(".refused button")?.click());
+    await send();
+    assert.equal(JSON.parse(inputs[0] ?? "null").text, message);
+    return;
+  }
   await attach();
-  assert.ok(document.querySelector('.attached [role="status"]')?.textContent?.includes("Remove"));
   assert.equal(document.querySelectorAll(".attached .imgchip").length, 1);
   const preview = document.querySelector<HTMLImageElement>(".attached img");
   assert.ok(preview && live.has(preview.src));
   assert.equal(live.size, 1);
   assert.equal(count, 1, "no second thumbnail for an already attached file");
-  await act(async () => {
-    box.dispatchEvent(
-      new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+  if (scenario === "chat removal") {
+    await removeImage();
+    assert.equal(live.size, 0);
+    assert.ok(!document.querySelector(".attached"));
+    await send();
+    assert.equal(inputs.length, 1);
+    const body = JSON.parse(inputs[0] ?? "null");
+    assert.deepEqual(body, { id: body.id, text: message });
+    return;
+  }
+  if (scenario === "chat files") {
+    await act(async () => {
+      box.dispatchEvent(
+        new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+  } else await send();
+  assert.equal(inputs.length, 1);
+  const sent = JSON.parse(inputs[0] ?? "null");
+  assert.deepEqual(sent, { id: sent.id, chat: { text: message, files: [chatFile] } });
+  if (scenario === "chat refusal") {
+    assert.equal(box.value, message);
+    assert.ok(document.querySelector(".attached .imgchip"));
+    assert.match(document.querySelector(".refused")?.textContent ?? "", /cannot receive files/);
+    await removeImage();
+    await send();
+    assert.equal(JSON.parse(inputs[1] ?? "null").text, message);
+    assert.equal(live.size, 0);
+    return;
+  }
+  if (scenario === "chat retry") {
+    assert.match(document.querySelector(".input-recovery")?.textContent ?? "", /paper.png/);
+    assert.ok(box.disabled && input.disabled);
+    assert.ok(!document.querySelector(".attached .imgchip button"));
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>(".input-recovery .primary")?.click(),
     );
-  });
-  await send();
-  assert.equal(inputs.length, 0, "do not send without the attached file");
-  assert.equal(box.value, message);
-  await removeImage();
+    assert.equal(inputs.length, 2);
+    assert.equal(inputs[1], inputs[0]);
+  }
   assert.equal(live.size, 0);
   assert.ok(!document.querySelector(".attached"));
+  assert.equal(box.value, "");
+  assert.ok(!warning());
+  await act(async () => refreshMessages?.());
+  assert.match(document.querySelector(".msg.user")?.textContent ?? "", /Look at this image/);
+  assert.match(document.querySelector(".msg.user")?.textContent ?? "", /paper.png/);
+  await editText(box, "Next");
   await send();
-  assert.equal(inputs.length, 1);
-  assert.equal(JSON.parse(inputs[0] ?? "{}").text, message);
+  const next = JSON.parse(inputs.at(-1) ?? "null");
+  assert.deepEqual(next, { id: next.id, text: "Next" });
 }
 async function editText(box: HTMLTextAreaElement, text: string) {
   await act(async () => {
@@ -225,7 +319,7 @@ const noteBox = () =>
   document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Annotation note text"]');
 
 try {
-  if (scenario === "chat files" || scenario === "chat warning") await chatFiles();
+  if (chatScenario) await chatFiles();
   else if (scenario === "stale follow") {
     // Ask for v2, then save v3 before v2 arrives. The one-time request to
     // leave a selection behind must not carry over to a different version.

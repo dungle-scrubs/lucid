@@ -362,7 +362,9 @@ export function createManagedPreparation(deps: ManagedPreparationDeps): ManagedP
                 text:
                   comparison.kind === "ready"
                     ? comparison.contextPrompt
-                    : composeAnnotationPrompt(context.pending.text),
+                    : context.pending.files
+                      ? context.pending.text
+                      : composeAnnotationPrompt(context.pending.text),
               },
             },
             reference,

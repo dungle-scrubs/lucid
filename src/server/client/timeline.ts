@@ -14,6 +14,7 @@ import type { AnnotationSpot } from "../../protocol/annotations.js";
 import type { NativeInputDelivery } from "../../protocol/connection-status.js";
 
 export interface Msg {
+  readonly files?: readonly import("../../protocol/chat-files.js").ChatFile[];
   readonly delivery?: NativeInputDelivery;
   readonly nativeRefusal?: boolean;
   readonly id: string;

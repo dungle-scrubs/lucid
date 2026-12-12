@@ -1,4 +1,5 @@
 import { ConfigurationError, readUserConfig } from "../config/user-config.js";
+import { type ChatFile, parseFileMessage } from "../protocol/chat-files.js";
 import { comparisonMetadata } from "../protocol/comparison-note.js";
 import { requiresNativeConnection } from "../protocol/connection.js";
 import {
@@ -649,6 +650,7 @@ export const startServer = async (opts: ServerOpts = {}): Promise<RunningServer>
           // which both the line and the input carry.
           const batchBySeq = new Map<number, unknown>();
           for (const i of snapshot.transcript.inputs) {
+            if (i.files) continue;
             const parsed = detectAnnotationBatch(i.text);
             if (parsed !== null && !("malformed" in parsed)) {
               const metadata = comparisonMetadata(i.text);
@@ -843,6 +845,7 @@ export const startServer = async (opts: ServerOpts = {}): Promise<RunningServer>
             const notes: Record<string, unknown[]> = {};
             try {
               for (const i of viewSnapshot(dir).transcript.inputs) {
+                if (i.files) continue;
                 const batch = detectAnnotationBatch(i.text);
                 if (batch === null || "malformed" in batch) continue;
                 const key = `${batch.artifactId}@${batch.version}`;
@@ -1208,13 +1211,29 @@ export const startServer = async (opts: ServerOpts = {}): Promise<RunningServer>
           }
           if (body === null || typeof body !== "object" || Array.isArray(body))
             return json({ error: "text-required" }, 400);
-          const value = (body as { text?: unknown }).text;
-          const requestedId = (body as { id?: unknown }).id;
+          const request = body as Record<string, unknown>;
+          let value = request.text;
+          let files: readonly ChatFile[] | undefined;
+          const requestedId = request.id;
           if (
             requestedId !== undefined &&
             (typeof requestedId !== "string" || !isWireId(requestedId))
           )
             return json({ error: "invalid-input-id", verdict: "refused" }, 400);
+          if ("chat" in request || "files" in request) {
+            const message = parseFileMessage(request);
+            if (!message)
+              return json(
+                {
+                  error: "Invalid file message. Check the message and attached files.",
+                  inputId: requestedId,
+                  verdict: "refused",
+                },
+                400,
+              );
+            value = message.text;
+            files = message.files;
+          }
           if (typeof value !== "string") {
             return json({ error: "text-required" }, 400);
           }
@@ -1223,7 +1242,12 @@ export const startServer = async (opts: ServerOpts = {}): Promise<RunningServer>
           return await withWriter(dir, id, async (host) => {
             const inputId =
               typeof requestedId === "string" ? requestedId : `browser-${randomUUID()}`;
-            const input = { id: inputId, text: value, mode: "queue" as const };
+            const input = {
+              id: inputId,
+              text: value,
+              mode: "queue" as const,
+              ...(files ? { files } : {}),
+            };
             const reply = (result: ReturnType<ConversationHost["acceptInput"]>): Response => {
               if (result.verdict === "refused") {
                 return json(
@@ -1237,7 +1261,7 @@ export const startServer = async (opts: ServerOpts = {}): Promise<RunningServer>
               }
               wakeNaming();
               requestManaged(id, inputId);
-              const batch = detectAnnotationBatch(value);
+              const batch = files ? null : detectAnnotationBatch(value);
               return json({
                 ...result.receipt,
                 ...(batch && !("malformed" in batch) && batch.notes.length === 1

@@ -1,6 +1,9 @@
 # Active RFCs
 
-RFC 37 proposes [files on chat messages](37_chat-files.rfc.md).
+RFC 37 is implemented. The [attachment contract](../artifacts.md#attachments-as-context)
+and [driver preparation](../drivers.md#recorded-context-preparation) describe
+chat file admission, delivery and compatibility. The proposal and review
+are preserved in commit `83f8ad8` on the implementation branch.
 
 RFC 32 drafts [any-session handoff to Lucid](32_any-session-handoff-to-lucid.rfc.md).
 It is a draft: any plain session supplies artifact plus continuation text, one local command creates the record and attaches, and the source holds through a 30-minute review window.

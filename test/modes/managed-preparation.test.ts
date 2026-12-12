@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ContextCountOptions, HarnessRunner } from "../../src/harness/runner.js";
@@ -11,6 +11,7 @@ import {
 } from "../../src/store/conversation-host.js";
 import { replaceSettings } from "../../src/store/settings.js";
 import { createConversationRecord } from "../../src/store/store.js";
+import { chatUploads } from "../helpers/chat-files.js";
 
 const driver = {
   harness: "claude",
@@ -1304,3 +1305,50 @@ test("a publication fallback waits for a managed attempt that started before the
     f.close();
   }
 });
+
+for (const state of ["available", "missing", "changed"]) {
+  test(`managed chat files are verified before dispatch: ${state}`, async () => {
+    const f = await setup();
+    const preparation = createManagedPreparation({
+      host: f.host,
+      offerContext: f.offerContext,
+      runner: f.runner,
+      driver,
+      cwd: f.root,
+    });
+    try {
+      const { files, check } = chatUploads(f.host.dir);
+      const [original] = files;
+      if (!original) throw Error("Missing test upload");
+      const text = "Read both files";
+      const message = { id: "file-input", mode: "queue" as const, text, files };
+      expect(f.host.acceptInput(message).verdict).toBe("accepted");
+      const path = join(f.host.dir, "files", original.hash);
+      if (state === "missing") rmSync(path);
+      if (state === "changed") writeFileSync(path, "Read my");
+      const result = await preparation.prepare({
+        ...input,
+        inputId: message.id,
+        text,
+        signal: new AbortController().signal,
+      });
+      if (state !== "available") {
+        expect(result.kind).toBe("held");
+        expect(f.counts).toHaveLength(0);
+        expect(f.host.state().executions[message.id]).toMatchObject({
+          kind: "held",
+          hold: { code: "E-HUB-06" },
+        });
+        return;
+      }
+      if (result.kind !== "ready") throw Error("files held");
+      expect(result.prompt).toContain(text);
+      const paths = check(result.prompt, message.id);
+      preparation.release(input.turnId);
+      for (const path of paths) expect(existsSync(path)).toBe(false);
+    } finally {
+      preparation.close();
+      f.close();
+    }
+  });
+}

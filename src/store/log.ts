@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+import { type ChatFile, parseChatFiles } from "../protocol/chat-files.js";
 import { comparisonMetadata, validateComparisonSource } from "../protocol/comparison-note.js";
 import { refuseInputAdmission } from "../protocol/reducer.js";
 import { initializeNaming } from "./conversation-naming.js";
@@ -65,6 +66,19 @@ import { withRecordLock } from "./record-identity.js";
 // Durable entry types (the log's own vocabulary)
 // ---------------------------------------------------------------------------
 
+interface QueueMessage {
+  readonly id: string;
+  readonly text: string;
+  readonly mode: "queue";
+}
+
+type ManagedMessage =
+  | { readonly payloadVersion: 1; readonly input: QueueMessage & { readonly files?: never } }
+  | {
+      readonly payloadVersion: 2;
+      readonly input: QueueMessage & { readonly files: readonly ChatFile[] };
+    };
+
 /** One durable log entry: the verbatim input to `foldLog`. */
 export type LogEntry =
   | CursorEntry
@@ -96,15 +110,13 @@ export type LogEntry =
       readonly payloadVersion: 1;
       readonly fact: import("../protocol/context-coverage.js").ContextFact;
     }
-  | {
+  | (ManagedMessage & {
       readonly v: 1;
       readonly at: number;
       readonly src: "managed-input";
       readonly namingEligible: true;
-      readonly payloadVersion: 1;
-      readonly input: { readonly id: string; readonly text: string; readonly mode: "queue" };
       readonly intent: { readonly kind: "requested"; readonly attempt: 0 };
-    }
+    })
   | {
       readonly v: 1;
       readonly at: number;
@@ -455,6 +467,7 @@ export interface TranscriptEvent {
 }
 
 export interface TranscriptInput {
+  readonly files?: readonly ChatFile[];
   readonly seq: number;
   readonly id: string;
   readonly text: string;
@@ -619,7 +632,12 @@ const applyEntry = (
       return { result: enqueueInput(state, entry.input, entry.at), frame: null };
     case "managed-input":
       if (
-        entry.payloadVersion !== 1 ||
+        !entry.input ||
+        (entry.payloadVersion === 1
+          ? Object.hasOwn(entry.input, "files")
+          : entry.payloadVersion !== 2 ||
+            entry.input?.mode !== "queue" ||
+            !parseChatFiles(entry.input.files)) ||
         entry.intent?.kind !== "requested" ||
         entry.intent.attempt !== 0
       )
@@ -656,6 +674,7 @@ const collectTranscript = (
       seq: result.record.seq,
       id: entry.input.id,
       text: entry.input.text,
+      ...(entry.src === "managed-input" && entry.input.files ? { files: entry.input.files } : {}),
       mode: entry.input.mode,
       status: "outstanding",
     });
@@ -1416,7 +1435,9 @@ export const createLog = (
         return {
           line: null,
           result:
-            accepted.text === input.text && accepted.mode === "queue"
+            accepted.files === undefined &&
+            accepted.text === input.text &&
+            accepted.mode === "queue"
               ? { inputId: accepted.id, kind: "replay" }
               : { kind: "conflict" },
         };

@@ -1,16 +1,12 @@
 import * as React from "react";
 import { ATTACHMENT_BYTES_MAX } from "../../protocol/attachment.js";
+import type { ChatFile } from "../../protocol/chat-files.js";
 import { TOKEN_HEADER } from "../constants.js";
 
 /** A file attached to the message being written. Stored already - the hash
  * is the record's, not the page's - so the page holds a reference and a URL
  * to show it by, never a second copy of the bytes. */
-export interface Attached {
-  readonly hash: string;
-  readonly name: string;
-  readonly contentType: string;
-  readonly bytes: number;
-  readonly text: boolean;
+export interface Attached extends ChatFile {
   /** An object URL for the thumbnail, or null for a file with no picture.
    *
    * An object URL rather than the endpoint's own: an `img` tag cannot send
@@ -47,6 +43,7 @@ export function useDraftFiles(token: string | null, conversationId: string) {
   const [uploading, setUploading] = React.useState<readonly Uploading[]>([]);
   const [refusals, setRefusals] = React.useState<readonly Refusal[]>([]);
   const seq = React.useRef(0);
+  const pending = React.useRef(0);
   const addRefusal = React.useCallback((name: string | null, reason: string) => {
     const id = `r${seq.current++}`;
     setRefusals((prev) => [...prev, { id, name, reason }]);
@@ -57,6 +54,7 @@ export function useDraftFiles(token: string | null, conversationId: string) {
       if (file.url !== null) URL.revokeObjectURL(file.url);
     }
     owner.current = new Map();
+    pending.current = 0;
   }, []);
   React.useEffect(() => release, [release]);
   const reset = React.useCallback(() => {
@@ -65,6 +63,26 @@ export function useDraftFiles(token: string | null, conversationId: string) {
     setUploading([]);
     setRefusals([]);
   }, [release]);
+
+  const restore = React.useCallback((saved: readonly ChatFile[]) => {
+    for (const file of saved) {
+      if (!owner.current.has(file.hash)) owner.current.set(file.hash, { ...file, url: null });
+    }
+    setFiles([...owner.current.values()]);
+  }, []);
+  // An upload can begin in the same event as submit, before the next render.
+  const snapshot = React.useCallback(
+    () =>
+      pending.current
+        ? null
+        : Array.from(owner.current.values(), ({ hash, bytes, name, contentType }) => ({
+            hash,
+            bytes,
+            name,
+            contentType,
+          })),
+    [],
+  );
 
   const remove = (hash: string) => {
     const file = owner.current.get(hash);
@@ -82,6 +100,7 @@ export function useDraftFiles(token: string | null, conversationId: string) {
       file,
       chip: { id: `u${seq.current++}`, name: file.name, bytes: file.size },
     }));
+    pending.current += batch.length;
     setUploading((prev) => [...prev, ...batch.map((entry) => entry.chip)]);
     for (const { file, chip } of batch) {
       if (owner.current !== current) return;
@@ -137,9 +156,24 @@ export function useDraftFiles(token: string | null, conversationId: string) {
       } catch (e: unknown) {
         if (owner.current === current) addRefusal(file.name, `could not attach: ${String(e)}`);
       } finally {
-        if (owner.current === current) setUploading((prev) => prev.filter((item) => item !== chip));
+        if (owner.current === current) {
+          pending.current--;
+          setUploading((prev) => prev.filter((item) => item !== chip));
+        }
       }
     }
   };
-  return { owner, files, uploading, refusals, attach, remove, reset, addRefusal, dismiss };
+  return {
+    owner,
+    files,
+    snapshot,
+    restore,
+    uploading,
+    refusals,
+    attach,
+    remove,
+    reset,
+    addRefusal,
+    dismiss,
+  };
 }
