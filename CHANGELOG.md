@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/dungle-scrubs/lucid/compare/v0.8.1...v0.8.2) (2026-12-12)
+
+
+### Added
+
+* send files in managed chat and keep rapid save labels current ([#359](https://github.com/dungle-scrubs/lucid/issues/359)) ([7583c55](https://github.com/dungle-scrubs/lucid/commit/7583c557c653c4ed566f00c3986a28d37210e33f))
+
 ## [0.8.1](https://github.com/dungle-scrubs/lucid/compare/v0.8.0...v0.8.1) (2026-12-12)
 
 

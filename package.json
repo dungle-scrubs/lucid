@@ -1,6 +1,6 @@
 {
   "name": "@dungle-scrubs/lucid",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "type": "module",
   "engines": {
     "bun": ">=1.3"
