@@ -2400,10 +2400,11 @@ const App = (): React.ReactElement => {
     setRefusal("Add or cancel your note before changing versions. Your draft is still here.");
     return false;
   };
-  const goToNewest = () => {
-    if (!canLeaveNote()) return;
+  const goToNewest = (): boolean => {
+    if (!canLeaveNote()) return false;
     setPinned(null);
     setForceFollow(true);
+    return true;
   };
   const setNotes = React.useCallback(
     (next: readonly PendingNote[]) => setNotesByVersion((prev) => ({ ...prev, [docKey]: next })),
@@ -2647,7 +2648,6 @@ const App = (): React.ReactElement => {
         if (want === shown.current) {
           // Already on the asked-for version. A newer one having arrived is
           // news, not a reason to move.
-          if (forceFollow) setForceFollow(false);
           if (entry.latest > target) announceVersion(entry.latest);
           return;
         }
@@ -2656,7 +2656,6 @@ const App = (): React.ReactElement => {
           if (pendingRef.current === "unsaved") {
             if (pinned !== null || forceFollow) {
               setPinned(null);
-              setForceFollow(false);
               setRefusal(
                 "Finish your edits or note before changing versions. Your work is still here.",
               );
@@ -2691,7 +2690,6 @@ const App = (): React.ReactElement => {
             target < receipt.version
           )
             return;
-          if (forceFollow) setForceFollow(false);
           shown.current = want;
 
           // Follow the reader's place into the version being taken up (#180).
@@ -2761,6 +2759,10 @@ const App = (): React.ReactElement => {
       } catch {
         // A failed poll is not worth a notice: the next one is 2s away, and
         // the conversation channel already reports a server that has gone.
+      } finally {
+        // A request to leave a selection behind applies to this attempt only,
+        // including when a newer save makes the download obsolete.
+        if (alive && forceFollow) setForceFollow(false);
       }
     };
     void tick();
@@ -4700,10 +4702,10 @@ const App = (): React.ReactElement => {
                     busy={saving}
                     onKeep={() => setConfirmDiscard(null)}
                     onGo={() => {
+                      setConfirmDiscard(null);
+                      if (!goToNewest()) return;
                       setEdited(false);
                       setEditedCount(0);
-                      setConfirmDiscard(null);
-                      goToNewest();
                     }}
                   />
                 )}

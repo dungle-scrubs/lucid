@@ -26,6 +26,8 @@ for (const scenario of [
   "chat warning",
   "scroll during capture",
   "show newest",
+  "stale follow",
+  "note during discard",
   "pick older",
   "empty click",
   "pick then type",

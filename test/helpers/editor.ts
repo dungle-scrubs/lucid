@@ -164,23 +164,15 @@ async function chatFiles() {
       form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
     });
   const message = "Look at this image";
-  const typeMessage = (text: string) =>
-    act(async () => {
-      Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
-        box,
-        text,
-      );
-      box.dispatchEvent(new w.Event("input", { bubbles: true }));
-    });
   const removeImage = () =>
     act(async () =>
       document.querySelector<HTMLButtonElement>(".attached .imgchip button")?.click(),
     );
   if (scenario === "chat warning") {
     assert.ok(!warning());
-    await typeMessage(message);
+    await editText(box, message);
     assert.ok(warning(), "warn before losing the text");
-    await typeMessage("");
+    await editText(box, "");
     assert.ok(!warning());
     await attach();
     assert.ok(warning(), "warn while only an upload is pending");
@@ -194,7 +186,7 @@ async function chatFiles() {
     assert.ok(!warning());
     return;
   }
-  await typeMessage(message);
+  await editText(box, message);
   await attach();
   await send();
   assert.equal(inputs.length, 0, "do not send during upload");
@@ -222,9 +214,69 @@ async function chatFiles() {
   assert.equal(inputs.length, 1);
   assert.equal(JSON.parse(inputs[0] ?? "{}").text, message);
 }
+async function editText(box: HTMLTextAreaElement, text: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(box, text);
+    box.dispatchEvent(new w.Event("input", { bubbles: true }));
+  });
+}
+
+const noteBox = () =>
+  document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Annotation note text"]');
+
 try {
   if (scenario === "chat files" || scenario === "chat warning") await chatFiles();
-  else if (
+  else if (scenario === "stale follow") {
+    // Ask for v2, then save v3 before v2 arrives. The one-time request to
+    // leave a selection behind must not carry over to a different version.
+    latest = 2;
+    await act(async () => editor.selectFirst());
+    await poll();
+    const follow = document.querySelector<HTMLButtonElement>(".doc-waiting button");
+    assert.ok(follow);
+    await act(async () => follow.click());
+    assert.ok(requested);
+    await act(async () => editor.type(0, "first edit"));
+    save.resolve();
+    await act(async () => headerSave()?.click());
+    assert.equal(latest, 3);
+    await act(async () => download.resolve());
+    await poll();
+    assert.ok(
+      document.querySelector(".doc-frame") === frame,
+      "a stale follow bypassed the selection",
+    );
+    assert.ok(noteBox());
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>(".note-pop-actions .ghost")?.click(),
+    );
+    await poll();
+    assert.equal(document.querySelector(".doc-frame")?.getAttribute("title"), "doc v3");
+  } else if (scenario === "note during discard") {
+    latest = 2;
+    await act(async () => editor.type(0, "first edit"));
+    await poll();
+    const show = Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent === "Show v2",
+    );
+    assert.ok(show);
+    await act(async () => show.click());
+    const discard = document.querySelector<HTMLButtonElement>(".dialog .go");
+    assert.ok(discard);
+    await act(async () => editor.selectFirst());
+    const box = noteBox();
+    assert.ok(box);
+    await editText(box, "keep this");
+    await act(async () => discard.click());
+    assert.ok(!document.querySelector(".dialog"));
+    assert.equal(noteBox()?.value, "keep this");
+    assert.ok(headerSave(), "a refused switch must keep the document editable");
+    await act(async () => show.click());
+    assert.ok(!document.querySelector(".dialog"));
+    assert.match(document.querySelector(".guidance.warn")?.textContent ?? "", /Add or cancel/);
+    await act(async () => headerSave()?.click());
+    assert.match(saves[0] ?? "", /first edit/);
+  } else if (
     scenario === "show newest" ||
     scenario === "pick older" ||
     scenario === "pick then type" ||
@@ -305,17 +357,9 @@ try {
         await poll();
       }
       if (scenario === "pick then type") {
-        const box = document.querySelector<HTMLTextAreaElement>(
-          'textarea[aria-label="Annotation note text"]',
-        );
+        const box = noteBox();
         assert.ok(box);
-        await act(async () => {
-          Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
-            box,
-            "keep this",
-          );
-          box.dispatchEvent(new w.Event("input", { bubbles: true }));
-        });
+        await editText(box, "keep this");
       } else {
         if (scenario === "show newest") {
           upload.resolve();
@@ -323,18 +367,14 @@ try {
         }
         await attach();
         await switchVersion();
+        assert.match(document.querySelector(".guidance.warn")?.textContent ?? "", /Add or cancel/);
       }
       await act(async () => download.resolve());
       await poll();
       await act(async () => upload.resolve());
       assert.ok(document.querySelector(".doc-frame") === frame);
       assert.ok(warning());
-      if (scenario === "pick then type")
-        assert.equal(
-          document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Annotation note text"]')
-            ?.value,
-          "keep this",
-        );
+      if (scenario === "pick then type") assert.equal(noteBox()?.value, "keep this");
       else
         assert.ok(document.querySelector(".attached.in-note")?.textContent?.includes("paper.txt"));
       await cancel();
@@ -357,17 +397,9 @@ try {
       const canceled = warning();
       if (!capture) await select("e2");
       await act(async () => upload.resolve());
-      const box = document.querySelector<HTMLTextAreaElement>(
-        'textarea[aria-label="Annotation note text"]',
-      );
+      const box = noteBox();
       assert.ok(box);
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")?.set?.call(
-          box,
-          "second note",
-        );
-        box.dispatchEvent(new w.Event("input", { bubbles: true }));
-      });
+      await editText(box, "second note");
       const typed = warning();
       if (capture) {
         // Hold the frame's capture request until the user has changed the draft.
