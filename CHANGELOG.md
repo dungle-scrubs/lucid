@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.3](https://github.com/dungle-scrubs/lucid/compare/v0.8.2...v0.8.3) (2026-12-16)
+
+
+### Changed
+
+* track project grants for new checkouts ([#361](https://github.com/dungle-scrubs/lucid/issues/361)) ([eef84ae](https://github.com/dungle-scrubs/lucid/commit/eef84aee66269a31fe5a2bd023c2a78191d15179))
+
 ## [0.8.2](https://github.com/dungle-scrubs/lucid/compare/v0.8.1...v0.8.2) (2026-12-12)
 
 
